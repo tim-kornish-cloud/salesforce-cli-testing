@@ -6,7 +6,7 @@ Description: Link a sf trailhead org to salesforce cli.
              Output query results into a csv in the same folder as this script.
 """
 
-#run this command to connect an org to sf cli
+#run this command to connect CPQ trailhead org to sf cli
 """
 sf org login web --alias trailhead-org
 """
@@ -39,7 +39,14 @@ sf data export resume --job-id <job_id number shown in console>
 63 records written to accounts.csv
 """
 
+#run this command to connect RCA org to sf cli
+"""
+sf org login web --alias RCA-testing
 
+# to confirm org was added successfully and is connected
+
+sf org list --all
+"""
 
 ### Example query
 
@@ -57,7 +64,7 @@ coloredlogs.install()
 # Note: On Windows, use 'sf.cmd' or set shell=True if 'sf' isn't recognized directly
 query = "SELECT Id, Name, Industry FROM Account"
 org = "trailhead-org"
-output_file = "accounts_using_python_script.csv"
+output_file = "./CSV/OUTPUTS/accounts_using_python_script.csv"
 
 command = [
     "sf",
