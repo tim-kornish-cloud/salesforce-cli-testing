@@ -46,7 +46,6 @@ sf data export resume --job-id <job_id number shown in console>
 
 """
 """
-import json
 import subprocess
 import logging as log
 import coloredlogs
