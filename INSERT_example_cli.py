@@ -64,13 +64,14 @@ LIMIT 5;
 
 # load dataframe into CSV
 log.info(f"[Output query results to : {csv_file_name}]")
+# remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
 accounts_df.to_csv(csv_file_name, index = False)
 
 # upload csv into salesforce through cli
 # sf data import bulk --file CSV/INPUTS/upload_accounts.csv --sobject Account --target-org RCA-testing --wait 10
 org = "RCA-testing"
-output_file = "./CSV/OUTPUTS/rca_accounts_upload_results.csv"
 
+# set up list of commands to execute with sf cli
 command = [
     "sf",
     "data",
@@ -83,11 +84,6 @@ command = [
     "--target-org",
     f"{org}"
 ]
-
-    # "--result-format",
-    # "csv",
-    # "--output-file",
-    # f"{output_file}"
 
 # Execute the command
 log.info(f"[executing sf cli command on org: {org}]")
