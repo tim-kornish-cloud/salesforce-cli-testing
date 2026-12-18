@@ -1,3 +1,11 @@
+"""
+Author: Timothy Kornish
+Created Date: December 17, 2026
+Description: Link a sf trailhead org to salesforce cli.
+             Query records from the org.
+             Output query results into a csv in the same folder as this script.
+"""
+
 #run this command to connect an org to sf cli
 """
 sf org login web --alias trailhead-org
@@ -5,11 +13,18 @@ sf org login web --alias trailhead-org
 
 # run this command to query data
 """
+example 1: username
 sf data export bulk --query "SELECT Id, Name, Industry FROM Account" --output-file accounts.csv --wait 10 --target-org tlkornish@empathetic-badger-gt6npe.com
+
+example 2: org alias
+sf data export bulk --query "SELECT Id, Name, Industry FROM Account" --output-file accounts_using_alias.csv --target-org trailhead-org
+# data will not be exported without running the line below
+sf data export resume --job-id <job_id number shown in console>
 """
 
-
 # total time
+# this is using --wait, which may be the cause for being so slow
+# without --wait, the export seems to fail silently
 """
  ✔creating query job 10.59s
  ✔processing the job 45.76s
@@ -24,4 +39,61 @@ sf data export bulk --query "SELECT Id, Name, Industry FROM Account" --output-fi
 63 records written to accounts.csv
 """
 
-# this is insanely slow compared to my upload and query process
+
+
+### Example query
+
+
+"""
+"""
+import json
+import subprocess
+import logging as log
+import coloredlogs
+
+# initialize the console logging to aid in time estimate of execution scripts
+coloredlogs.install()
+
+# Define the command as a list of arguments
+# Note: On Windows, use 'sf.cmd' or set shell=True if 'sf' isn't recognized directly
+query = "SELECT Id, Name, Industry FROM Account"
+org = "trailhead-org"
+output_file = "accounts_using_python_script.csv"
+
+command = [
+    "sf",
+    "data",
+    "query",
+    "--query",
+    f"{query}",
+    "--target-org",
+    f"{org}",
+    "--result-format",
+    "csv",
+    "--output-file",
+    f"{output_file}"
+]
+
+# Execute the command
+log.info(f"[executing sf cli command on org: {org}]")
+result = subprocess.run(
+    command,
+    capture_output=True,
+    text=True,
+    shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
+)
+log.info(f"[completed sf cli command on org: {org}]")
+
+# Check if the command succeeded
+if result.returncode == 0:
+  log.info("Command succeeded")
+else:
+  log.exception(f"Command failed: {result.stderr or result.stdout}")
+
+
+### example inserted
+
+"""
+sf data import bulk --file path/to/data.csv --sobject Account --target-org my-org --wait 10
+sf data upsert bulk --file path/to/data.csv --sobject Account --external-id External_Id__c --target-org my-org --wait 10
+"""
