@@ -140,6 +140,15 @@ result = subprocess.run(
 log.info(f"[completed update sf cli command on org: {org}]")
 
 print(result)
+print("\n------\n")
+response = json.loads(result.stdout)
+print(response)
+print("\n------\n")
+print(response['result'])
+print("\n------\n")
+print(response['result']['jobInfo'])
+print("\n------\n")
+print(response['result']['jobInfo']['id'])
 
 # Check if the command succeeded
 if result.returncode == 0:

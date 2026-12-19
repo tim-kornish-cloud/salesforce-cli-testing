@@ -99,7 +99,6 @@ log.info(f"[completed sf cli delete command on org: {org} for record type: {reco
 print(result)
 print("\n------\n")
 response = json.loads(result.stdout)
-
 print(response)
 print("\n------\n")
 print(response['result'])
