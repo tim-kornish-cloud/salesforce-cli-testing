@@ -17,9 +17,15 @@ import subprocess
 # used to track timings of steps in script
 import logging as log
 import coloredlogs
-# used to pull .env variables into script for login
+# used to check if filepath for job result csv exists before moving data to
+# appropriate folder and uploading results back to mssql
 import os
+# used to pull .env variables into script for login
 from dotenv import load_dotenv
+# use json to parse stdout from cli operations
+import json
+# use sys to exit script if fatal error in process
+import sys
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
@@ -62,6 +68,13 @@ FROM mssql_db.dbo.{mssql_table}
 LIMIT 5;
 """).df()
 
+# add another row that should fail on upload.
+failing_row = pd.DataFrame([{"Name" : "failing row account",
+                             "Account_Number_External_ID__c" : "1",
+                             "Migrated_Record__c" : "asdf"}])
+
+accounts_df = pd.concat([accounts_df, failing_row], ignore_index=True)
+
 # load dataframe into CSV
 log.info(f"[Output query results to : {csv_file_name}]")
 # remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
@@ -85,6 +98,8 @@ command = [
     f"{record_type}",
     "--target-org",
     f"{org}",
+    "--wait",
+    "10",
     "--json"
 ]
 
@@ -98,10 +113,84 @@ result = subprocess.run(
 )
 log.info(f"[completed sf cli command on org: {org}]")
 
-print(result)
-
 # Check if the command succeeded
+if result.returncode == 0:
+  log.info("[Command succeeded]")
+  response = json.loads(result.stdout)
+  job_id = response['result']['jobId']
+else:
+  log.exception(f"[Command failed: {result.stderr or result.stdout}]")
+  response = json.loads(result.stdout)
+  job_id = response['data']['jobId']
+
+# response = json.loads(result.stdout)
+# job_id = response['result']['jobId']
+
+# get result of job
+command = [
+      "sf",
+      "data",
+      "bulk",
+      "results",
+      "--job-id",
+      f"{job_id}",
+      "--target-org",
+      f"{org}",
+      "--json",
+]
+log.info(f"[retrieving job results for insert on job: {job_id}]")
+result = subprocess.run(
+    command,
+    capture_output=True,
+    text=True,
+    shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
+)
+log.info(f"[retrieved job results for insert on job: {job_id}]")
+
 if result.returncode == 0:
   log.info("[Command succeeded]")
 else:
   log.exception(f"[Command failed: {result.stderr or result.stdout}]")
+
+response = json.loads(result.stdout)
+
+print(response)
+
+result_data = response.get("result", {})
+job_info = result_data.get("jobInfo", {})
+
+# SF CLI typically returns file paths or filenames in 'result'
+success_file = result_data.get("successFilePath") or f"{job_id}_success.csv"
+failed_file = result_data.get("failedFilePath") or f"{job_id}_failed.csv"
+
+# set up new filenames for success and fallout csv
+success_filename = "./CSV/RESULTS/insert_migrated_account_success.csv"
+fallout_filename = "./CSV/RESULTS/insert_migrated_account_fallout.csv"
+
+if os.path.exists(success_file):
+    df_success = pd.read_csv(success_file)
+    df_success.to_csv(success_filename, index = False)
+    # remove csv with job id from current directory after placing in new subfolder
+    os.remove(success_file)
+
+    # upload file to mssql
+    csv_path = "CSV/RESULTS/insert_migrated_account_success.csv"
+    new_table_name = "report_success_insert_migrated_accounts"
+    connection.execute(f"""
+        CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+        SELECT * FROM read_csv('{csv_path}');
+    """)
+
+if os.path.exists(failed_file):
+    df_fallout = pd.read_csv(failed_file)
+    if not df_fallout.empty:
+        df_fallout.to_csv(fallout_filename, index = False)
+        os.remove(failed_file)
+
+        # upload file to mssql
+        csv_path = "CSV/RESULTS/insert_migrated_account_fallout.csv"
+        new_table_name = "report_fallout_insert_migrated_accounts"
+        connection.execute(f"""
+            CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+            SELECT * FROM read_csv('{csv_path}');
+        """)
