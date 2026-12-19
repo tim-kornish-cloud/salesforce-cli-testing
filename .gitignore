@@ -1,3 +1,4 @@
 .env
 CSV/INPUTS/*.csv
 CSV/OUTPUTS/*.csv
+CSV/RESULTS/*.csv
