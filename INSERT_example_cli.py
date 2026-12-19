@@ -70,6 +70,8 @@ accounts_df.to_csv(csv_file_name, index = False)
 # upload csv into salesforce through cli
 # sf data import bulk --file CSV/INPUTS/upload_accounts.csv --sobject Account --target-org RCA-testing --wait 10
 org = "RCA-testing"
+# set record type to be inserted
+record_type = "Account"
 
 # set up list of commands to execute with sf cli
 command = [
@@ -80,9 +82,10 @@ command = [
     "--file",
     f"{csv_file_name}",
     "--sobject",
-    "Account",
+    f"{record_type}",
     "--target-org",
-    f"{org}"
+    f"{org}",
+    "--json"
 ]
 
 # Execute the command
@@ -94,6 +97,10 @@ result = subprocess.run(
     shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
 )
 log.info(f"[completed sf cli command on org: {org}]")
+
+print(result)
+
+
 
 # Check if the command succeeded
 if result.returncode == 0:

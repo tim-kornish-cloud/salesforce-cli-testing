@@ -70,7 +70,6 @@ command = [
     "sf",
     "data",
     "query",
-    "bulk",
     "--query",
     f"{query}",
     "--target-org",
