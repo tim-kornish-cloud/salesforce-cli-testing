@@ -100,8 +100,6 @@ log.info(f"[completed sf cli command on org: {org}]")
 
 print(result)
 
-
-
 # Check if the command succeeded
 if result.returncode == 0:
   log.info("[Command succeeded]")
