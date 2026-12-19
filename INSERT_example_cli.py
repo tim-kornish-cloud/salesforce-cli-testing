@@ -7,7 +7,7 @@ Description: set up connection to mssql.
              process results from df to CSV.
              use sf cli to upload csv data into sf org.
              retrieve results using job_id.
-             upload both success and failure results to mssql db
+             upload both success and failure results to mssql db.
 """
 
 # used to interact with mssql db
