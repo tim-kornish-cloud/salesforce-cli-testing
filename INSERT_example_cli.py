@@ -79,7 +79,8 @@ SELECT
         ELSE NULL
     END AS Migrated_Record__c
 FROM mssql_db.dbo.{mssql_table}
-LIMIT 10;
+ORDER BY Account_Number_External_ID__c
+LIMIT 30;
 """).df()
 
 #-------------------------------------------------------------------------------
@@ -100,7 +101,7 @@ accounts_df = pd.concat([accounts_df, failing_row], ignore_index=True)
 # set sf org to query accounts from
 org = "RCA-testing"
 # set query of accounts with field to perform join on
-query = "SELECT Id, Account_Number_External_ID__c FROM Account"
+query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Account_Number_External_ID__c != null"
 # set output file for accounts currently in salesforce org
 loaded_accounts_file = "./CSV/OUTPUTS/accounts_in_salesforce.csv"
 
@@ -141,35 +142,71 @@ else:
 
 # loaded accounts csv
 loaded_accounts_file = "CSV/OUTPUTS/accounts_in_salesforce.csv"
-accounts_already_loaded_df = connection.sql(f"""
-SELECT
-    sf_acc.*
-FROM accounts_df
-INNER JOIN '{loaded_accounts_file}' AS sf_acc
-ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
-""").df()
+
+file_path = f"./{loaded_accounts_file}"
+# check if longer than 2 for the line break
+if not os.path.getsize(file_path) > 2:
+    accounts_already_loaded_df = pd.DataFrame()
+if os.path.getsize(file_path) > 2:
+    accounts_already_loaded_df = connection.sql(f"""
+    SELECT
+        sf_acc.*
+    FROM accounts_df
+    INNER JOIN '{loaded_accounts_file}' AS sf_acc
+    ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
+    """).df()
 
 # report table Name
 # plr  = Pre-load report
 new_table_name = "plr_accounts_already_loaded"
 
-# truncate table if df is empty, purge previous run results
-if accounts_already_loaded_df.empty:
-    log.info(f"[Purging records from mssql table: {new_table_name}]")
-    connection.execute(f"""
-        TRUNCATE TABLE mssql_db.dbo.{new_table_name}
-    """)
-    log.info(f"[Completed purging records from mssql table: {new_table_name}]")
+log.info(f"[Check if table already exists: {new_table_name}]")
+#check if table exists
+table_exists = connection.execute(f"""
+    SELECT COUNT(*)
+FROM mssql_scan('mssql_db', '
+    SELECT 1
+    FROM sys.tables t
+    JOIN sys.schemas s ON t.schema_id = s.schema_id
+    WHERE s.name = ''dbo'' AND t.name = ''{new_table_name}''
+')
+""").fetchone()[0] > 0
 
-# confirm there are migration accounts already loaded before reporting to mssql
-if not accounts_already_loaded_df.empty:
-    # upload report of accounts already loaded to mssql
-    log.info(f"[Upload accounts already loaded to mssql table: {new_table_name}]")
-    connection.execute(f"""
-        CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
-        SELECT * FROM accounts_already_loaded_df;
-    """)
-    log.info(f"[Completed upload accounts already loaded to mssql table: {new_table_name}]")
+# if table exists
+if table_exists:
+    # truncate table if df is empty, purge previous run results
+    if accounts_already_loaded_df.empty:
+        log.info(f"[Purging records from mssql table: {new_table_name}]")
+        connection.execute(f"""
+            TRUNCATE TABLE mssql_db.dbo.{new_table_name}
+        """)
+        log.info(f"[Completed purging records from mssql table: {new_table_name}]")
+    if not accounts_already_loaded_df.empty:
+        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+        connection.execute(f"""
+            INSERT INTO mssql_db.dbo.{new_table_name}
+            SELECT src.*
+            FROM read_csv('{loaded_accounts_file}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM mssql_db.dbo.{new_table_name} AS tgt
+                WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
+            );
+        """)
+        log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+# if table does not exist
+if not table_exists:
+    if accounts_already_loaded_df.empty:
+        # do nothing
+        log.info(f"[No accounts to load to: {new_table_name}]")
+    if not accounts_already_loaded_df.empty:
+        # upload file to mssql
+        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+        connection.execute(f"""
+            CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+            SELECT * FROM read_csv('{loaded_accounts_file}');
+        """)
+        log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
 
 #-------------------------------------------------------------------------------
 # Step 6. Find delta net new accounts to upload
@@ -177,14 +214,39 @@ if not accounts_already_loaded_df.empty:
 
 # find delta of new accounts to upload into salesforce
 log.info(f"[Isolate delta of new Accounts to be inserted]")
-accounts_to_insert_df = connection.sql(f"""
-SELECT
-    accounts_df.*
-FROM accounts_df
-ANTI JOIN '{loaded_accounts_file}' AS sf_acc
-ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
-""").df()
-log.info(f"[Completed isolation delta of new Accounts to be inserted]")
+if accounts_already_loaded_df.empty:
+    accounts_to_insert_df = accounts_df
+if not accounts_already_loaded_df.empty:
+    accounts_to_insert_df = connection.sql(f"""
+    SELECT
+        accounts_df.*
+    FROM accounts_df
+    ANTI JOIN '{loaded_accounts_file}' AS sf_acc
+    ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
+    """).df()
+    log.info(f"[Completed isolation delta of new Accounts to be inserted]")
+
+# report table Name
+# plr  = Pre-load report
+new_table_name = "plr_accounts_to_insert"
+
+# truncate table if df is empty, purge previous run results
+if accounts_to_insert_df.empty:
+    log.info(f"[Purging records from mssql table: {new_table_name}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{new_table_name}
+    """)
+    log.info(f"[Completed purging records from mssql table: {new_table_name}]")
+
+# confirm there are migration accounts already loaded before reporting to mssql
+if not accounts_to_insert_df.empty:
+    # upload report of accounts already loaded to mssql
+    log.info(f"[Upload accounts to insert to mssql table: {new_table_name}]")
+    connection.execute(f"""
+        CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+        SELECT * FROM accounts_to_insert_df;
+    """)
+    log.info(f"[Completed upload accounts to insert to mssql table: {new_table_name}]")
 
 #-------------------------------------------------------------------------------
 # Step 7. process results from df to CSV.
@@ -194,6 +256,55 @@ log.info(f"[Completed isolation delta of new Accounts to be inserted]")
 log.info(f"[Output query results to : {csv_file_name}]")
 # remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
 accounts_to_insert_df.to_csv(csv_file_name, index = False)
+
+#check if table exists
+table_exists = connection.execute(f"""
+    SELECT COUNT(*)
+FROM mssql_scan('mssql_db', '
+    SELECT 1
+    FROM sys.tables t
+    JOIN sys.schemas s ON t.schema_id = s.schema_id
+    WHERE s.name = ''dbo'' AND t.name = ''{new_table_name}''
+')
+""").fetchone()[0] > 0
+
+accounts_to_insert_csv = "CSV/INPUTS/accounts_to_insert.csv"
+
+# if table exists
+if table_exists:
+    # truncate table if df is empty, purge previous run results
+    if accounts_to_insert_df.empty:
+        log.info(f"[Purging records from mssql table: {new_table_name}]")
+        connection.execute(f"""
+            TRUNCATE TABLE mssql_db.dbo.{new_table_name}
+        """)
+        log.info(f"[Completed purging records from mssql table: {new_table_name}]")
+    if not accounts_to_insert_df.empty:
+        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+        connection.execute(f"""
+            INSERT INTO mssql_db.dbo.{new_table_name}
+            SELECT src.*
+            FROM read_csv('{accounts_to_insert_csv}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM mssql_db.dbo.{new_table_name} AS tgt
+                WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
+            );
+        """)
+        log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+# if table does not exist
+if not table_exists:
+    if accounts_to_insert_df.empty:
+        # do nothing
+        pass
+    if not accounts_to_insert_df.empty:
+        # upload file to mssql
+        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+        connection.execute(f"""
+            CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+            SELECT * FROM read_csv('{accounts_to_insert_csv}');
+        """)
+        log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
 
 #-------------------------------------------------------------------------------
 # Step 8. use sf cli to upload csv data into sf org.
@@ -303,13 +414,39 @@ if os.path.exists(success_file):
         # set new table name to upload success report to
         # irs = insert report success
         new_table_name = "irs_migrated_accounts"
-        # upload file to mssql
-        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
-        connection.execute(f"""
-            CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
-            SELECT * FROM read_csv('{csv_path}');
-        """)
-        log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+        #check if table exists
+        table_exists = connection.execute(f"""
+            SELECT COUNT(*)
+        FROM mssql_scan('mssql_db', '
+            SELECT 1
+            FROM sys.tables t
+            JOIN sys.schemas s ON t.schema_id = s.schema_id
+            WHERE s.name = ''dbo'' AND t.name = ''{new_table_name}''
+        ')
+        """).fetchone()[0] > 0
+        # if table exists
+        if table_exists:
+            log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                INSERT INTO mssql_db.dbo.{new_table_name}
+                SELECT src.*
+                FROM read_csv('{csv_path}', auto_detect=True) AS src
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM mssql_db.dbo.{new_table_name} AS tgt
+                    WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
+                );
+            """)
+            log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+        # if table does not exist
+        if not table_exists:
+            # upload file to mssql
+            log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+                SELECT * FROM read_csv('{csv_path}');
+            """)
+            log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
 # check if fallout file exists, if so move csv to appropriate folder then upload to mssql
 if os.path.exists(failed_file):
     log.info(f"[Move fallout csv to new location for job: {job_id}]")
@@ -324,10 +461,37 @@ if os.path.exists(failed_file):
         # set new table name to upload fallout report to
         # irf = insert report fallout
         new_table_name = "irf_migrated_accounts"
-        # upload file to mssql
-        log.info(f"[Upload fallout csv to mssql table: {new_table_name}]")
-        connection.execute(f"""
-            CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
-            SELECT * FROM read_csv('{csv_path}');
-        """)
-        log.info(f"[Completed upload fallout csv to mssql table: {new_table_name}]")
+        #check if table exists
+        table_exists = connection.execute(f"""
+            SELECT COUNT(*)
+        FROM mssql_scan('mssql_db', '
+            SELECT 1
+            FROM sys.tables t
+            JOIN sys.schemas s ON t.schema_id = s.schema_id
+            WHERE s.name = ''dbo'' AND t.name = ''{new_table_name}''
+        ')
+        """).fetchone()[0] > 0
+        # if table exists
+        if table_exists:
+            # upload file to mssql
+            log.info(f"[Upload fallout csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                INSERT INTO mssql_db.dbo.{new_table_name}
+                SELECT src.*
+                FROM read_csv('{csv_path}', auto_detect=True) AS src
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM mssql_db.dbo.{new_table_name} AS tgt
+                    WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
+                );
+            """)
+            log.info(f"[Completed upload fallout csv to mssql table: {new_table_name}]")
+        # if table does not exist
+        if not table_exists:
+            # upload file to mssql
+            log.info(f"[Upload fallout csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+                SELECT * FROM read_csv('{csv_path}');
+            """)
+            log.info(f"[Completed upload fallout csv to mssql table: {new_table_name}]")
