@@ -1,11 +1,15 @@
 """
 Author: Timothy Kornish
 Created Date: December 18, 2026
-Description: Query account records for deletion from salesforce on condition where Migrated_Record__c = True.
-             output results to csv.
-             load csv into pandas dataframe.
-             save df to new csv.
-             upload csv through sf cli for deletion.
+Description:
+             Step 1. Set up connection to mssql.
+             Step 2. Query migrated accounts from sf org for deletion.
+             Step 3. Add row that should fallout to test failure response
+             Step 4. Use sf cli to upload csv data into sf org to delete accounts
+             Step 5. Retrieve delete job results using job_id.
+             Step 6. Upload both success and failure results to mssql db.
+             Step 7. Choose which reporting tables to purge:
+                     insert, update, and delete tables for accounts
 """
 
 # used to interact with mssql db
@@ -33,10 +37,13 @@ def confirm_continue(prompt="Do you want to continue? (y/n): "):
             return True
         elif choice in ("n", "no"):
             log.info(f"[Entered: {choice}, will not purge tables]")
-            sys.exit(0)
+            return False
         else:
             log.info("Invalid input. Please enter 'y' or 'n'.")
 
+#-------------------------------------------------------------------------------
+# Step 1. Set up connection to mssql.
+#-------------------------------------------------------------------------------
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
@@ -56,6 +63,10 @@ log.info(f"[Initialize duckdb connection with mssql db: {mssql_database}]")
 connection.sql("FORCE INSTALL mssql FROM community; LOAD mssql;")
 # attach mssql to duckdb
 connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
+
+#-------------------------------------------------------------------------------
+# Step 2. Query migrated accounts from sf org for deletion.
+#-------------------------------------------------------------------------------
 
 # set up query of migrated records to export into csv from salesforce
 query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Migrated_Record__c = true"
@@ -103,6 +114,18 @@ if accounts_to_delete_df.empty:
     log.info(f"[no accounts to delete found, exist script]")
     sys.exit()
 
+#-------------------------------------------------------------------------------
+# Step 3. Add row that should fallout to test failure response
+#-------------------------------------------------------------------------------
+
+log.info(f"[Add row to accounts df that will fail insert for testing.]")
+# add another row that should fail on upload.
+failing_row = pd.DataFrame([{"Id" : "failing account Id",
+                             "Account_Number_External_ID__c" : "asdf"}])
+
+accounts_to_delete_df = pd.concat([accounts_to_delete_df, failing_row], ignore_index=True)
+
+
 # set new table name for accounts to delete
 new_table_name = "plr_accounts_to_delete"
 
@@ -119,6 +142,10 @@ if not accounts_to_delete_df.empty:
 input_file = "./CSV/INPUTS/migrated_accounts_to_delete.csv"
 accounts_to_delete_df = accounts_to_delete_df[['Id']]
 accounts_to_delete_df.to_csv(input_file, index = False)
+
+#-------------------------------------------------------------------------------
+# Step 4. Use sf cli to upload csv data into sf org to delete accounts
+#-------------------------------------------------------------------------------
 
 # sf data delete bulk --sobject Account --file path/to/delete-accounts.csv --target-org my-org-alias --wait 10
 # set record type to be deleted
@@ -160,6 +187,9 @@ else:
   log.exception(f"[Command failed: {result.stderr or result.stdout}]")
   response = json.loads(result.stdout)
   job_id = response['data']['jobId']
+#-------------------------------------------------------------------------------
+# Step 5. Retrieve delete job results using job_id.
+#-------------------------------------------------------------------------------
 
 # retrieve results of delete
 # get result of job
@@ -188,6 +218,10 @@ if result.returncode == 0:
 else:
   log.exception(f"[Job results retrieval contains error: {result.stderr or result.stdout}]")
 
+#-------------------------------------------------------------------------------
+#  Step 6. Upload both success and failure results to mssql db.
+#-------------------------------------------------------------------------------
+
 # create tables to report results of delete
 # dump results into json formatted dict
 response = json.loads(result.stdout)
@@ -215,7 +249,7 @@ if os.path.exists(success_file):
         csv_path = "CSV/RESULTS/delete_migrated_account_success.csv"
         # set new table name to upload success report to
         # irs = insert report success
-        new_table_name = "irs_deleted_accounts"
+        new_table_name = "rds_deleted_accounts"
         #check if table exists
         table_exists = connection.execute(f"""
             SELECT COUNT(*)
@@ -262,7 +296,7 @@ if os.path.exists(failed_file):
         csv_path = "CSV/RESULTS/delete_migrated_account_fallout.csv"
         # set new table name to upload fallout report to
         # irf = insert report fallout
-        new_table_name = "irf_deleted_accounts"
+        new_table_name = "rdf_deleted_accounts"
         #check if table exists
         table_exists = connection.execute(f"""
             SELECT COUNT(*)
@@ -299,61 +333,91 @@ if os.path.exists(failed_file):
             log.info(f"[Completed upload fallout csv to mssql table: {new_table_name}]")
 
 #-------------------------------------------------------------------------------
-# purge insert, update, and delete tables for accounts
+# Step 7. Choose which reporting tables to purge:
+#         insert, update, and delete tables for accounts
 #-------------------------------------------------------------------------------
 
 # stop script and request input whether to purge insert reporting scripts
-confirm_continue("Purge all insert reporting tables (y/n): ")
+purge_insert_records = confirm_continue("Purge all insert reporting tables (y/n): ")
 
-# purge account reporting tables in mssql
-irs_migrated_accounts_table = "irs_migrated_accounts"
-log.info(f"[Purging records from mssql table: {irs_migrated_accounts_table}]")
-connection.execute(f"""
-    TRUNCATE TABLE mssql_db.dbo.{irs_migrated_accounts_table}
-""")
-log.info(f"[Completed purging records from mssql table: {irs_migrated_accounts_table}]")
+if purge_insert_records:
+    # purge account reporting tables in mssql
+    irs_migrated_accounts_table = "ris_migrated_accounts"
+    log.info(f"[Purging records from mssql table: {irs_migrated_accounts_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{irs_migrated_accounts_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {irs_migrated_accounts_table}]")
 
-irf_migrated_accounts_table = "irf_migrated_accounts"
-log.info(f"[Purging records from mssql table: {irf_migrated_accounts_table}]")
-connection.execute(f"""
-    TRUNCATE TABLE mssql_db.dbo.{irf_migrated_accounts_table}
-""")
-log.info(f"[Completed purging records from mssql table: {irf_migrated_accounts_table}]")
+    irf_migrated_accounts_table = "rif_migrated_accounts"
+    log.info(f"[Purging records from mssql table: {irf_migrated_accounts_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{irf_migrated_accounts_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {irf_migrated_accounts_table}]")
 
-plr_accounts_already_loaded_table = "plr_accounts_already_loaded"
-log.info(f"[Purging records from mssql table: {plr_accounts_already_loaded_table}]")
-connection.execute(f"""
-    TRUNCATE TABLE mssql_db.dbo.{plr_accounts_already_loaded_table}
-""")
-log.info(f"[Completed purging records from mssql table: {plr_accounts_already_loaded_table}]")
+    plr_accounts_already_loaded_table = "plr_accounts_already_loaded"
+    log.info(f"[Purging records from mssql table: {plr_accounts_already_loaded_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{plr_accounts_already_loaded_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {plr_accounts_already_loaded_table}]")
 
-plr_accounts_to_insert_table = "plr_accounts_to_insert"
-log.info(f"[Purging records from mssql table: {plr_accounts_to_insert_table}]")
-connection.execute(f"""
-    TRUNCATE TABLE mssql_db.dbo.{plr_accounts_to_insert_table}
-""")
-log.info(f"[Completed purging records from mssql table: {plr_accounts_to_insert_table}]")
+    plr_accounts_to_insert_table = "plr_accounts_to_insert"
+    log.info(f"[Purging records from mssql table: {plr_accounts_to_insert_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{plr_accounts_to_insert_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {plr_accounts_to_insert_table}]")
+
 
 # stop script and request input whether to purge update reporting scripts
-confirm_continue("Purge all update reporting tables (y/n): ")
+purge_update_records = confirm_continue("Purge all update reporting tables (y/n): ")
 
-plr_accounts_to_update_table = "plr_accounts_to_update"
-log.info(f"[Purging records from mssql table: {plr_accounts_to_update_table}]")
-connection.execute(f"""
-    TRUNCATE TABLE mssql_db.dbo.{plr_accounts_to_update_table}
-""")
-log.info(f"[Completed purging records from mssql table: {plr_accounts_to_update_table}]")
+if purge_update_records:
+    plr_accounts_to_update_table = "plr_accounts_to_update"
+    log.info(f"[Purging records from mssql table: {plr_accounts_to_update_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{plr_accounts_to_update_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {plr_accounts_to_update_table}]")
 
-urf_accounts_to_update_table = "urf_migrated_accounts"
-log.info(f"[Purging records from mssql table: {urf_accounts_to_update_table}]")
-connection.execute(f"""
-    TRUNCATE TABLE mssql_db.dbo.{urf_accounts_to_update_table}
-""")
-log.info(f"[Completed purging records from mssql table: {urf_accounts_to_update_table}]")
+    urf_accounts_to_update_table = "ruf_migrated_accounts"
+    log.info(f"[Purging records from mssql table: {urf_accounts_to_update_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{urf_accounts_to_update_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {urf_accounts_to_update_table}]")
 
-urs_accounts_to_update_table = "urs_migrated_accounts"
-log.info(f"[Purging records from mssql table: {urs_accounts_to_update_table}]")
-connection.execute(f"""
-    TRUNCATE TABLE mssql_db.dbo.{urs_accounts_to_update_table}
-""")
-log.info(f"[Completed purging records from mssql table: {urs_accounts_to_update_table}]")
+    urs_accounts_to_update_table = "rus_migrated_accounts"
+    log.info(f"[Purging records from mssql table: {urs_accounts_to_update_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{urs_accounts_to_update_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {urs_accounts_to_update_table}]")
+
+
+# stop script and request input whether to purge update reporting scripts
+purge_delete_records = confirm_continue("Purge all delete reporting tables (y/n): ")
+
+if purge_delete_records:
+    plr_accounts_to_update_table = "plr_accounts_to_delete"
+    log.info(f"[Purging records from mssql table: {plr_accounts_to_update_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{plr_accounts_to_update_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {plr_accounts_to_update_table}]")
+
+    urf_accounts_to_update_table = "rdf_migrated_accounts"
+    log.info(f"[Purging records from mssql table: {urf_accounts_to_update_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{urf_accounts_to_update_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {urf_accounts_to_update_table}]")
+
+    urs_accounts_to_update_table = "rds_migrated_accounts"
+    log.info(f"[Purging records from mssql table: {urs_accounts_to_update_table}]")
+    connection.execute(f"""
+        TRUNCATE TABLE mssql_db.dbo.{urs_accounts_to_update_table}
+    """)
+    log.info(f"[Completed purging records from mssql table: {urs_accounts_to_update_table}]")
