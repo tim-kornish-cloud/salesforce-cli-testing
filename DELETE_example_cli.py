@@ -22,6 +22,21 @@ import os
 from dotenv import load_dotenv
 # use json to parse stdout from cli operations
 import json
+#import sys to exit script when no records to delete found
+import sys
+
+def confirm_continue(prompt="Do you want to continue? (y/n): "):
+    while True:
+        choice = input(prompt).strip().lower()
+        if choice in ("y", "yes"):
+            log.info(f"[Entered: {choice}, continuing to purge of tables]")
+            return True
+        elif choice in ("n", "no"):
+            log.info(f"[Entered: {choice}, will not purge tables]")
+            sys.exit(0)
+        else:
+            log.info("Invalid input. Please enter 'y' or 'n'.")
+
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
@@ -43,11 +58,11 @@ connection.sql("FORCE INSTALL mssql FROM community; LOAD mssql;")
 connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
 
 # set up query of migrated records to export into csv from salesforce
-query = "SELECT Id FROM Account WHERE Migrated_Record__c = true"
+query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Migrated_Record__c = true"
 # select to query records from
 org = "RCA-testing"
 # set up filename of where to store Ids for records to be deleted
-input_file = "./CSV/INPUTS/migrated_accounts_to_delete.csv"
+output_file = "./CSV/OUTPUTS/migrated_accounts_to_delete.csv"
 
 # create sf cli query command parameters
 command = [
@@ -61,7 +76,7 @@ command = [
     "--result-format",
     "csv",
     "--output-file",
-    f"{input_file}"
+    f"{output_file}"
 ]
 
 # Execute the command
@@ -79,6 +94,32 @@ if result.returncode == 0:
   log.info("[Command succeeded]")
 else:
   log.exception(f"[Command failed: {result.stderr or result.stdout}]")
+
+# read output from query into df
+accounts_to_delete_df = pd.read_csv(output_file)
+
+# if accounts to delete is empty exit script, nothing to delete
+if accounts_to_delete_df.empty:
+    log.info(f"[no accounts to delete found, exist script]")
+    sys.exit()
+
+# set new table name for accounts to delete
+new_table_name = "plr_accounts_to_delete"
+
+# report accounts to delete to mssql table if csv is not empty
+if not accounts_to_delete_df.empty:
+    log.info(f"[Upload accounts to delete to mssql table: {new_table_name}]")
+    connection.execute(f"""
+        CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+        SELECT * FROM accounts_to_delete_df;
+    """)
+    log.info(f"[Completed upload accounts to delete to mssql table: {new_table_name}]")
+
+# trim down to only Id column then write df to csv
+input_file = "./CSV/INPUTS/migrated_accounts_to_delete.csv"
+accounts_to_delete_df = accounts_to_delete_df[['Id']]
+accounts_to_delete_df.to_csv(input_file, index = False)
+
 
 # sf data delete bulk --sobject Account --file path/to/delete-accounts.csv --target-org my-org-alias --wait 10
 # set record type to be deleted
@@ -113,9 +154,159 @@ log.info(f"[Completed sf cli delete command on org: {org} for record type: {reco
 
 # Check if the command succeeded
 if result.returncode == 0:
-  log.info("[Command succeeded]")
+  log.info(f"[Command succeeded {result.stdout}]")
+  response = json.loads(result.stdout)
+  job_id = response['result']['jobInfo']['id']
 else:
   log.exception(f"[Command failed: {result.stderr or result.stdout}]")
+  response = json.loads(result.stdout)
+  job_id = response['data']['jobId']
+
+# retrieve results of delete
+
+# get result of job
+command = [
+      "sf",
+      "data",
+      "bulk",
+      "results",
+      "--job-id",
+      f"{job_id}",
+      "--target-org",
+      f"{org}",
+      "--json",
+]
+log.info(f"[Retrieving job results for insert on job: {job_id}]")
+result = subprocess.run(
+    command,
+    capture_output=True,
+    text=True,
+    shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
+)
+log.info(f"[Retrieved job results for delete on job: {job_id}]")
+# check if job retrieval worked
+if result.returncode == 0:
+  log.info("[Job results retrieval succeeded]")
+else:
+  log.exception(f"[Job results retrieval contains error: {result.stderr or result.stdout}]")
+
+
+# create tables to report results of delete
+# dump results into json formatted dict
+response = json.loads(result.stdout)
+# get results of job
+result_data = response.get("result", {})
+
+# SF CLI typically returns file paths or filenames in 'result'
+success_file = result_data.get("successFilePath") or f"{job_id}_success.csv"
+failed_file = result_data.get("failedFilePath") or f"{job_id}_failed.csv"
+
+# set up new filenames for success and fallout csv
+success_filename = "./CSV/RESULTS/delete_migrated_account_success.csv"
+fallout_filename = "./CSV/RESULTS/delete_migrated_account_fallout.csv"
+
+# check if success file exists, if so move csv to appropriate folder then upload to mssql
+if os.path.exists(success_file):
+    log.info(f"[Move success csv to new location for job: {job_id}]")
+    df_success = pd.read_csv(success_file)
+    # remove csv with job id from current directory after placing in new subfolder
+    os.remove(success_file)
+    # check the file is not empty
+    if not df_success.empty:
+        df_success.to_csv(success_filename, index = False)
+        # get success csv file path
+        csv_path = "CSV/RESULTS/delete_migrated_account_success.csv"
+        # set new table name to upload success report to
+        # irs = insert report success
+        new_table_name = "irs_deleted_accounts"
+        #check if table exists
+        table_exists = connection.execute(f"""
+            SELECT COUNT(*)
+        FROM mssql_scan('mssql_db', '
+            SELECT 1
+            FROM sys.tables t
+            JOIN sys.schemas s ON t.schema_id = s.schema_id
+            WHERE s.name = ''dbo'' AND t.name = ''{new_table_name}''
+        ')
+        """).fetchone()[0] > 0
+        # if table exists
+        if table_exists:
+            log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                INSERT INTO mssql_db.dbo.{new_table_name}
+                SELECT src.*
+                FROM read_csv('{csv_path}', auto_detect=True) AS src
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM mssql_db.dbo.{new_table_name} AS tgt
+                    WHERE tgt.sf__Id = src.sf__Id
+                );
+            """)
+            log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+        # if table does not exist
+        if not table_exists:
+            # upload file to mssql
+            log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+                SELECT * FROM read_csv('{csv_path}');
+            """)
+            log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+# check if fallout file exists, if so move csv to appropriate folder then upload to mssql
+if os.path.exists(failed_file):
+    log.info(f"[Move fallout csv to new location for job: {job_id}]")
+    df_fallout = pd.read_csv(failed_file)
+    # remove csv with job id from current directory after placing in new subfolder
+    os.remove(failed_file)
+    # check the file is not empty
+    if not df_fallout.empty:
+        df_fallout.to_csv(fallout_filename, index = False)
+        # get success csv file path
+        csv_path = "CSV/RESULTS/delete_migrated_account_fallout.csv"
+        # set new table name to upload fallout report to
+        # irf = insert report fallout
+        new_table_name = "irf_deleted_accounts"
+        #check if table exists
+        table_exists = connection.execute(f"""
+            SELECT COUNT(*)
+        FROM mssql_scan('mssql_db', '
+            SELECT 1
+            FROM sys.tables t
+            JOIN sys.schemas s ON t.schema_id = s.schema_id
+            WHERE s.name = ''dbo'' AND t.name = ''{new_table_name}''
+        ')
+        """).fetchone()[0] > 0
+        # if table exists
+        if table_exists:
+            # upload file to mssql
+            log.info(f"[Upload fallout csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                INSERT INTO mssql_db.dbo.{new_table_name}
+                SELECT src.*
+                FROM read_csv('{csv_path}', auto_detect=True) AS src
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM mssql_db.dbo.{new_table_name} AS tgt
+                    WHERE tgt.sf__Id = src.sf__Id
+                );
+            """)
+            log.info(f"[Completed upload fallout csv to mssql table: {new_table_name}]")
+        # if table does not exist
+        if not table_exists:
+            # upload file to mssql
+            log.info(f"[Upload fallout csv to mssql table: {new_table_name}]")
+            connection.execute(f"""
+                CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+                SELECT * FROM read_csv('{csv_path}');
+            """)
+            log.info(f"[Completed upload fallout csv to mssql table: {new_table_name}]")
+
+#-------------------------------------------------------------------------------
+# purge insert, update, and delete tables for accounts
+#-------------------------------------------------------------------------------
+
+# stop script and request input whether to purge insert reporting scripts
+confirm_continue("Purge all insert reporting tables (y/n): ")
 
 # purge account reporting tables in mssql
 irs_migrated_accounts_table = "irs_migrated_accounts"
@@ -145,3 +336,31 @@ connection.execute(f"""
     TRUNCATE TABLE mssql_db.dbo.{plr_accounts_to_insert_table}
 """)
 log.info(f"[Completed purging records from mssql table: {plr_accounts_to_insert_table}]")
+
+# stop script and request input whether to purge update reporting scripts
+confirm_continue("Purge all update reporting tables (y/n): ")
+
+plr_accounts_to_update_table = "plr_accounts_to_update"
+log.info(f"[Purging records from mssql table: {plr_accounts_to_update_table}]")
+connection.execute(f"""
+    TRUNCATE TABLE mssql_db.dbo.{plr_accounts_to_update_table}
+""")
+log.info(f"[Completed purging records from mssql table: {plr_accounts_to_update_table}]")
+
+urf_accounts_to_update_table = "urf_migrated_accounts"
+log.info(f"[Purging records from mssql table: {urf_accounts_to_update_table}]")
+connection.execute(f"""
+    TRUNCATE TABLE mssql_db.dbo.{urf_accounts_to_update_table}
+""")
+log.info(f"[Completed purging records from mssql table: {urf_accounts_to_update_table}]")
+
+urs_accounts_to_update_table = "urs_migrated_accounts"
+log.info(f"[Purging records from mssql table: {urs_accounts_to_update_table}]")
+connection.execute(f"""
+    TRUNCATE TABLE mssql_db.dbo.{urs_accounts_to_update_table}
+""")
+log.info(f"[Completed purging records from mssql table: {urs_accounts_to_update_table}]")
+
+
+
+# add purge of delete tables once set up tomorrow
