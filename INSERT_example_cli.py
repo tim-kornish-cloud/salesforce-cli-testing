@@ -422,7 +422,7 @@ if os.path.exists(success_file):
         csv_path = "CSV/RESULTS/insert_migrated_account_success.csv"
         # set new table name to upload success report to
         # irs = insert report success
-        new_table_name = "irs_migrated_accounts"
+        new_table_name = "ris_migrated_accounts"
         #check if table exists
         table_exists = connection.execute(f"""
             SELECT COUNT(*)
@@ -469,7 +469,7 @@ if os.path.exists(failed_file):
         csv_path = "CSV/RESULTS/insert_migrated_account_fallout.csv"
         # set new table name to upload fallout report to
         # irf = insert report fallout
-        new_table_name = "irf_migrated_accounts"
+        new_table_name = "rif_migrated_accounts"
         #check if table exists
         table_exists = connection.execute(f"""
             SELECT COUNT(*)
