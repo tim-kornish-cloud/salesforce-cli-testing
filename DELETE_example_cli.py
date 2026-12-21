@@ -25,7 +25,6 @@ import json
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
-
 # establish duck db connection
 connection = duckdb.connect()
 # Loads variables from .env into the environment
@@ -36,10 +35,10 @@ mssql_database = os.getenv("MSSQL_RCA_DATABASE")
 mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
 mssql_table = "SF_CPQ_STG_Accounts"
 
+log.info(f"[Initialize duckdb connection with mssql db: {mssql_database}]")
 # install mssql to duck db from community
 # Ensure "FROM community" is explicitly included
 connection.sql("FORCE INSTALL mssql FROM community; LOAD mssql;")
-
 # attach mssql to duckdb
 connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
 
@@ -66,21 +65,20 @@ command = [
 ]
 
 # Execute the command
-log.info(f"[executing sf cli query command on org: {org}]")
+log.info(f"[Query account records to delete from org: {org}]")
 result = subprocess.run(
     command,
     capture_output=True,
     text=True,
     shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
 )
-log.info(f"[completed sf cli query command on org: {org}]")
+log.info(f"[Completed query account records to delete from org: {org}]")
 
 # Check if the command succeeded
 if result.returncode == 0:
-  log.info("Command succeeded")
+  log.info("[Command succeeded]")
 else:
-  log.exception(f"Command failed: {result.stderr or result.stdout}")
-
+  log.exception(f"[Command failed: {result.stderr or result.stdout}]")
 
 # sf data delete bulk --sobject Account --file path/to/delete-accounts.csv --target-org my-org-alias --wait 10
 # set record type to be deleted
@@ -104,33 +102,20 @@ command = [
 ]
 
 # Execute the command
-log.info(f"[executing sf cli delete command on org: {org} for record type: {record_type}]")
+log.info(f"[Executing sf cli delete command on org: {org} for record type: {record_type}]")
 result = subprocess.run(
     command,
     capture_output=True,
     text=True,
     shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
 )
-log.info(f"[completed sf cli delete command on org: {org} for record type: {record_type}]")
-
-# print(result)
-# print("\n------\n")
-response = json.loads(result.stdout)
-# print(response)
-# print("\n------\n")
-# print(response['result'])
-# print("\n------\n")
-# print(response['result']['jobInfo'])
-# print("\n------\n")
-# print(response['result']['jobInfo']['id'])
+log.info(f"[Completed sf cli delete command on org: {org} for record type: {record_type}]")
 
 # Check if the command succeeded
 if result.returncode == 0:
-  log.info("Command succeeded")
+  log.info("[Command succeeded]")
 else:
-  log.exception(f"Command failed: {result.stderr or result.stdout}")
-
-
+  log.exception(f"[Command failed: {result.stderr or result.stdout}]")
 
 # purge account reporting tables in mssql
 irs_migrated_accounts_table = "irs_migrated_accounts"
