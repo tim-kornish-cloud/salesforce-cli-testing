@@ -51,13 +51,10 @@ mssql_database = os.getenv("MSSQL_RCA_DATABASE")
 mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
 mssql_table = "SF_CPQ_STG_Accounts"
 
-# set up csv filename to be uploaded to salesforce
-csv_file_name = "./CSV/INPUTS/accounts_to_insert.csv"
-
+log.info(f"[Initialize duckdb connection with mssql db: {mssql_database}]")
 # install mssql to duck db from community
 # Ensure "FROM community" is explicitly included
 connection.sql("FORCE INSTALL mssql FROM community; LOAD mssql;")
-
 # attach mssql to duckdb
 connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
 
@@ -86,7 +83,7 @@ LIMIT 30;
 #-------------------------------------------------------------------------------
 # Step 3. Add row that should fallout to test failure response
 #-------------------------------------------------------------------------------
-
+log.info(f"[Add row to accounts df that will fail insert for testing.]")
 # add another row that should fail on upload.
 failing_row = pd.DataFrame([{"Name" : "failing row account",
                              "Account_Number_External_ID__c" : "1",
@@ -132,9 +129,9 @@ log.info(f"[completed querying Accounts records from org: {org}]")
 
 # Check if the command succeeded
 if result.returncode == 0:
-  log.info("Command succeeded")
+  log.info("[Command succeeded]")
 else:
-  log.exception(f"Command failed: {result.stderr or result.stdout}")
+  log.exception(f"[Command failed: {result.stderr or result.stdout}]")
 
 #-------------------------------------------------------------------------------
 # Step 5. find already loaded accounts, upload report to mssql
@@ -142,8 +139,9 @@ else:
 
 # loaded accounts csv
 loaded_accounts_file = "CSV/OUTPUTS/accounts_in_salesforce.csv"
-
 file_path = f"./{loaded_accounts_file}"
+
+log.info(f"[Check any records with external id already exist sf org: {org}]")
 # check if longer than 2 for the line break
 if not os.path.getsize(file_path) > 2:
     accounts_already_loaded_df = pd.DataFrame()
@@ -181,8 +179,9 @@ if table_exists:
             TRUNCATE TABLE mssql_db.dbo.{new_table_name}
         """)
         log.info(f"[Completed purging records from mssql table: {new_table_name}]")
+    # if accounts are already loaded, add to reporting table
     if not accounts_already_loaded_df.empty:
-        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+        log.info(f"[Upload accounts already in sf to mssql table: {new_table_name}]")
         connection.execute(f"""
             INSERT INTO mssql_db.dbo.{new_table_name}
             SELECT src.*
@@ -252,6 +251,8 @@ if not accounts_to_insert_df.empty:
 # Step 7. process results from df to CSV.
 #-------------------------------------------------------------------------------
 
+# set up csv filename to be uploaded to salesforce
+csv_file_name = "./CSV/INPUTS/accounts_to_insert.csv"
 # load dataframe into CSV
 log.info(f"[Output query results to : {csv_file_name}]")
 # remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
@@ -334,14 +335,14 @@ command = [
 ]
 
 # Execute the command
-log.info(f"[Executing sf cli command on org: {org}]")
+log.info(f"[Executing sf cli command on org: {org}, Upload new Accounts]")
 result = subprocess.run(
     command,
     capture_output=True,
     text=True,
     shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
 )
-log.info(f"[Completed sf cli command on org: {org}]")
+log.info(f"[Completed sf cli command on org: {org}, Upload new Accounts]")
 
 # Check if the command succeeded
 if result.returncode == 0:
@@ -404,11 +405,11 @@ fallout_filename = "./CSV/RESULTS/insert_migrated_account_fallout.csv"
 if os.path.exists(success_file):
     log.info(f"[Move success csv to new location for job: {job_id}]")
     df_success = pd.read_csv(success_file)
+    # remove csv with job id from current directory after placing in new subfolder
+    os.remove(success_file)
     # check the file is not empty
     if not df_success.empty:
         df_success.to_csv(success_filename, index = False)
-        # remove csv with job id from current directory after placing in new subfolder
-        os.remove(success_file)
         # get success csv file path
         csv_path = "CSV/RESULTS/insert_migrated_account_success.csv"
         # set new table name to upload success report to
@@ -451,11 +452,11 @@ if os.path.exists(success_file):
 if os.path.exists(failed_file):
     log.info(f"[Move fallout csv to new location for job: {job_id}]")
     df_fallout = pd.read_csv(failed_file)
+    # remove csv with job id from current directory after placing in new subfolder
+    os.remove(failed_file)
     # check the file is not empty
     if not df_fallout.empty:
         df_fallout.to_csv(fallout_filename, index = False)
-        # remove csv with job id from current directory after placing in new subfolder
-        os.remove(failed_file)
         # get success csv file path
         csv_path = "CSV/RESULTS/insert_migrated_account_fallout.csv"
         # set new table name to upload fallout report to
