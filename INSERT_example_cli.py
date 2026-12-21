@@ -80,6 +80,13 @@ ORDER BY Account_Number_External_ID__c
 LIMIT 30;
 """).df()
 
+# check if there are accounts to insert, if blank exit script
+if accounts_df.empty:
+    log.info(f"[No accounts to insert found in: {mssql_database}.{mssql_table}]")
+    log.info(f"[Exiting script]")
+    sys.exit()
+
+
 #-------------------------------------------------------------------------------
 # Step 3. Add row that should fallout to test failure response
 #-------------------------------------------------------------------------------
@@ -269,6 +276,7 @@ FROM mssql_scan('mssql_db', '
 ')
 """).fetchone()[0] > 0
 
+# set path of csv for duckdb to read
 accounts_to_insert_csv = "CSV/INPUTS/accounts_to_insert.csv"
 
 # if table exists
