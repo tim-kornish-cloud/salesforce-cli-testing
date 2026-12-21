@@ -1,14 +1,15 @@
 """
 Author: Timothy Kornish
 Created Date: December 18, 2026
-Description: Query account records for update from salesforce on condition where Migrated_Record__c = True.
-             output results to csv.
-             connect duckdb to mssql.
-             query account records from mssql with fields to update in salesforce.
-             join mssql accounts with salesforce csv output accounts on Account_Number_External_ID__c.
-             only retain salesforce Id and fields to be updated.
-             convert SF Id and update fields to a csv.
-             upload csv to salesforce on sf cli update command.
+Description:
+             Step 1. set up connection to mssql.
+             Step 2. Query migrated accounts to delete from sf org
+             Step 3. Join sf migrated accounts with mssql db accounts to pull in fields to update
+             Step 4. Add row that should fallout to test failure response
+             Step 5. Upload accounts to update to pre load reporting table
+             Step 6. Upload accounts to sf cli to perform update
+             Step 7. retrieve results from update using job_id.
+             Step 8. Upload both success and failure results to mssql db.
 """
 
 # used to interact with mssql db
@@ -28,6 +29,32 @@ import json
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
+
+#-------------------------------------------------------------------------------
+# Step 1. set up connection to mssql.
+#-------------------------------------------------------------------------------
+
+# establish duck db connection
+connection = duckdb.connect()
+# Loads variables from .env into the environment
+load_dotenv()
+
+# set up env variables as script variables
+mssql_server = os.getenv("MSSQL_SERVER")
+mssql_database = os.getenv("MSSQL_RCA_DATABASE")
+mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
+mssql_table = "SF_CPQ_STG_Accounts"
+
+log.info(f"[Initialize duckdb connection with mssql db: {mssql_database}]")
+# install mssql to duck db from community
+# Ensure "FROM community" is explicitly included
+connection.sql("FORCE INSTALL mssql FROM community; LOAD mssql;")
+# attach mssql to duckdb
+connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
+
+#-------------------------------------------------------------------------------
+# Step 2. Query migrated accounts from sf org to update
+#-------------------------------------------------------------------------------
 
 # set up query of migrated records to export into csv from salesforce
 query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Migrated_Record__c = true"
@@ -67,23 +94,9 @@ if result.returncode == 0:
 else:
   log.exception(f"[Command failed: {result.stderr or result.stdout}]")
 
-# establish duck db connection
-connection = duckdb.connect()
-# Loads variables from .env into the environment
-load_dotenv()
-
-# set up env variables as script variables
-mssql_server = os.getenv("MSSQL_SERVER")
-mssql_database = os.getenv("MSSQL_RCA_DATABASE")
-mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
-mssql_table = "SF_CPQ_STG_Accounts"
-
-log.info(f"[Initialize duckdb connection with mssql db: {mssql_database}]")
-# install mssql to duck db from community
-# Ensure "FROM community" is explicitly included
-connection.sql("FORCE INSTALL mssql FROM community; LOAD mssql;")
-# attach mssql to duckdb
-connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
+#-------------------------------------------------------------------------------
+# Step 3. Join sf migrated accounts with mssql db accounts to pull in fields to update
+#-------------------------------------------------------------------------------
 
 # query records from staging account table: SF_CPQ_STG_Accounts
 # load results into pandas dataframe
@@ -104,7 +117,7 @@ if accounts_to_update_df.empty:
     sys.exit()
 
 #-------------------------------------------------------------------------------
-# Add row that should fallout to test failure response
+# Step 4. Add row that should fallout to test failure response
 #-------------------------------------------------------------------------------
 
 log.info(f"[Add row to accounts df that will fail insert for testing.]")
@@ -113,6 +126,10 @@ failing_row = pd.DataFrame([{"Id" : "not a sf Id",
                              "AnnualRevenue" : "asfd"}])
 
 accounts_to_update_df = pd.concat([accounts_to_update_df, failing_row], ignore_index=True)
+
+#-------------------------------------------------------------------------------
+# Step 5. Upload accounts to update to pre load reporting table
+#-------------------------------------------------------------------------------
 
 # check if accounts_to_update_df is empty
 update_table_name = "plr_accounts_to_update"
@@ -134,6 +151,10 @@ connection.execute(f"""
     SELECT * FROM accounts_to_update_df;
 """)
 log.info(f"[Completed upload fallout csv to mssql table: {update_table_name}]")
+
+#-------------------------------------------------------------------------------
+# Step 6. Upload accounts to sf cli to perform update
+#-------------------------------------------------------------------------------
 
 # set up csv filename to be uploaded to salesforce
 csv_file_name = "./CSV/INPUTS/upload_accounts_to_update.csv"
@@ -186,7 +207,7 @@ else:
   job_id = response['data']['jobId']
 
 #-------------------------------------------------------------------------------
-# retrieve results using job_id.
+# Step 7. retrieve results from update using job_id.
 #-------------------------------------------------------------------------------
 
 # get result of job
@@ -216,7 +237,7 @@ else:
   log.exception(f"[Job results retrieval contains error: {result.stderr or result.stdout}]")
 
 #-------------------------------------------------------------------------------
-# Upload both success and failure results to mssql db.
+# Step 8. Upload both success and failure results to mssql db.
 #-------------------------------------------------------------------------------
 
 # dump results into json formatted dict
@@ -245,7 +266,7 @@ if os.path.exists(success_file):
         csv_path = "CSV/RESULTS/update_migrated_account_success.csv"
         # set new table name to upload success report to
         # irs = update report success
-        new_table_name = "urs_migrated_accounts"
+        new_table_name = "rus_migrated_accounts"
         #check if table exists
         table_exists = connection.execute(f"""
             SELECT COUNT(*)
@@ -292,7 +313,7 @@ if os.path.exists(failed_file):
         csv_path = "CSV/RESULTS/update_migrated_account_fallout.csv"
         # set new table name to upload fallout report to
         # irf = update report fallout
-        new_table_name = "urf_migrated_accounts"
+        new_table_name = "ruf_migrated_accounts"
         #check if table exists
         table_exists = connection.execute(f"""
             SELECT COUNT(*)
