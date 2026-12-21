@@ -120,7 +120,6 @@ input_file = "./CSV/INPUTS/migrated_accounts_to_delete.csv"
 accounts_to_delete_df = accounts_to_delete_df[['Id']]
 accounts_to_delete_df.to_csv(input_file, index = False)
 
-
 # sf data delete bulk --sobject Account --file path/to/delete-accounts.csv --target-org my-org-alias --wait 10
 # set record type to be deleted
 record_type = "Account"
@@ -163,7 +162,6 @@ else:
   job_id = response['data']['jobId']
 
 # retrieve results of delete
-
 # get result of job
 command = [
       "sf",
@@ -189,7 +187,6 @@ if result.returncode == 0:
   log.info("[Job results retrieval succeeded]")
 else:
   log.exception(f"[Job results retrieval contains error: {result.stderr or result.stdout}]")
-
 
 # create tables to report results of delete
 # dump results into json formatted dict
@@ -360,7 +357,3 @@ connection.execute(f"""
     TRUNCATE TABLE mssql_db.dbo.{urs_accounts_to_update_table}
 """)
 log.info(f"[Completed purging records from mssql table: {urs_accounts_to_update_table}]")
-
-
-
-# add purge of delete tables once set up tomorrow
