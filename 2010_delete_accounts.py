@@ -111,8 +111,10 @@ accounts_to_delete_df.to_csv(input_file, index = False)
 record_type = "Account"
 # set wait time for job to complete
 wait = "10"
+# set dml operation to "delete"
+dml = "delete"
 # delete records from sf org
-job_id = sf_cli.delete_records_from_sf(org, input_file, record_type, wait)
+job_id = sf_cli.upload_csv_to_sf_cli(org, dml, input_file, record_type, wait)
 
 #-------------------------------------------------------------------------------
 # Step 6. Retrieve delete job results using job_id.

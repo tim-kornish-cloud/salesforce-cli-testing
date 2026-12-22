@@ -125,8 +125,10 @@ accounts_to_update_df.to_csv(csv_file_name, index = False)
 record_type = "Account"
 # set wait period
 wait = "10"
+# set dml operation to "update"
+dml = "update"
 # get job id from insert batch job
-job_id = sf_cli.update_records_in_sf(org, csv_file_name, record_type, wait)
+job_id = sf_cli.upload_csv_to_sf_cli(org, dml, csv_file_name, record_type, wait)
 
 #-------------------------------------------------------------------------------
 # Step 7. retrieve results from update using job_id.
