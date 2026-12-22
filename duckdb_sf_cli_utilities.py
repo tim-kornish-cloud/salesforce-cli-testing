@@ -59,6 +59,7 @@ class SF_CLI_Utility():
                         None, no return, just create an entry in sf cli org list
         """
         pass
+
     def query_salesforce_org(self, org, query, result_format, *, output_file = None, return_result = False):
         """
             Description:
@@ -197,7 +198,7 @@ class SF_CLI_Utility():
           job_id = response['data']['jobId']
         return job_id
 
-    def delete_records_from_sf():
+    def delete_records_from_sf(self, org, filename, record_type, wait_time):
         """
             Description
             Parameters:
@@ -217,14 +218,14 @@ class SF_CLI_Utility():
         ]
 
         # Execute the command
-        log.info(f"[Executing update of Accounts sf cli command on org: {org}]")
+        log.info(f"[Executing delete of Accounts sf cli command on org: {org}]")
         result = subprocess.run(
             command,
             capture_output=True,
             text=True,
             shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
         )
-        log.info(f"[Completed update of Accounts sf cli command on org: {org}]")
+        log.info(f"[Completed delete of Accounts sf cli command on org: {org}]")
 
         # Check if the command succeeded
         if result.returncode == 0:
@@ -238,7 +239,49 @@ class SF_CLI_Utility():
           response = json.loads(result.stdout)
           job_id = response['data']['jobId']
         return job_id
-        pass
+
+    def upload_csv_to_sf_cli(self, org, dml, filename, record_type, wait_time):
+        """
+            Description:
+            Parameters:
+            Return:
+        """
+        # set up list of commands to execute with sf cli
+        command = [
+            "sf",
+            "data",
+            f"{dml}",
+            "bulk",
+            "--file", f"{filename}",
+            "--sobject", f"{record_type}",
+            "--target-org", f"{org}",
+            "--wait", f"{wait_time}",
+            "--json"
+        ]
+
+        # Execute the command
+        log.info(f"[Executing {dml} of Accounts sf cli command on org: {org}]")
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
+        )
+        log.info(f"[Completed {dml} of Accounts sf cli command on org: {org}]")
+
+        # Check if the command succeeded
+        if result.returncode == 0:
+          log.info(f"[Command succeeded: {result.stdout}]")
+          # get job id from sf cli update job
+          response = json.loads(result.stdout)
+          job_id = response['result']['jobId']
+        else:
+          log.exception(f"[Command failed: {result.stderr or result.stdout}]")
+          # get job id from sf cli update job
+          response = json.loads(result.stdout)
+          job_id = response['data']['jobId']
+        return job_id
+
     def retrieve_job_results(self, org, job_id):
         """
             Description
@@ -384,17 +427,21 @@ class DuckDB_Utility():
         """)
         log.info(f"[Completed purging records from mssql table: {db}.{schema}.{table}]")
 
-    def upload_entire_dataset_to_db():
+    def confirm_continue(self, prompt="Do you want to continue? (y/n): "):
         """
-            Description
+            Description: use to request permission to purge tables
             Parameters:
+                    prompt - string, question for prompt on which tables to purge: insert, update, delete
             Return:
+                    None
         """
-        pass
-    def upload_dataset_delta_to_db():
-        """
-            Description
-            Parameters:
-            Return:
-        """
-        pass
+        while True:
+            choice = input(prompt).strip().lower()
+            if choice in ("y", "yes"):
+                log.info(f"[Entered: {choice}, continuing to purge of tables]")
+                return True
+            elif choice in ("n", "no"):
+                log.info(f"[Entered: {choice}, will not purge tables]")
+                return False
+            else:
+                log.info("Invalid input. Please enter 'y' or 'n'.")
