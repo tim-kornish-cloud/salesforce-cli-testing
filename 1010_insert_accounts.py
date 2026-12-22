@@ -237,6 +237,10 @@ job_id = sf_cli.upload_csv_to_sf_cli(org, dml, csv_file_name, record_type, wait)
 # get result of job
 success_file, failed_file = sf_cli.retrieve_job_results(org, job_id)
 
+#-------------------------------------------------------------------------------
+# Step 10. Upload both success and failure results to mssql db.
+#-------------------------------------------------------------------------------
+
 # set up new filenames for success and fallout csv
 new_success_filename = "./CSV/RESULTS/insert_migrated_account_success.csv"
 new_fallout_filename = "./CSV/RESULTS/insert_migrated_account_fallout.csv"
