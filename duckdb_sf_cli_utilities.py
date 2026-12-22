@@ -39,6 +39,8 @@ from dotenv import load_dotenv
 import json
 # use sys to exit script if fatal error in process
 import sys
+# set up for staging batch files
+from pathlib import Path
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
@@ -231,6 +233,37 @@ class SF_CLI_Utility():
         failed_file = result_data.get("failedFilePath") or f"{job_id}_failed.csv"
         # return both success and failed file as tuple
         return success_file, failed_file
+
+    def upload_large_dataset(self, org, dml, filename, record_type, wait_time, batch_size):
+        """
+            Description: Split a data set into multiple batches based on batch_size.
+                         Load data set into pandas dataframe,
+                         split into multiple dataframes and generate load csv
+                         store csv names in list
+                         loop through csv_name_list and upload each individually,
+                         get job Id for each batch and save into job_id_list
+                         loop through job_id_list and retrieve results for each,
+                         use duck db to union all success and union all failure Files
+                         output union SQL to dataframe, and upload results to reporting tables
+
+
+            Parameters:
+                         org,
+                         dml,
+                         filename,
+                         record_type,
+                         wait_time,
+                         batch_size
+            Return:
+                         success/failure files  - Tuple of strings, holding both file pathes
+        """
+        output_dir = Path("batches")
+        output_dir.mkdir(exist_ok=True)
+        
+        for i, chunk in enumerate(pd.read_csv(filename, chunksize=batch_size), start=1):
+            output_file = output_dir / f"batch_{i:03d}.csv"
+            chunk.to_csv(output_file, index=False)
+
 
 class DuckDB_Utility():
     def __init__(self):
