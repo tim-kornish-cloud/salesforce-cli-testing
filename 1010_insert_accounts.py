@@ -67,7 +67,7 @@ SELECT
     END AS Migrated_Record__c
 FROM {mssql_alias}.{mssql_schema}.{mssql_table}
 ORDER BY Account_Number_External_ID__c
-LIMIT 10;
+LIMIT 20;
 """
 
 # query records from
@@ -225,8 +225,10 @@ if not accounts_to_insert_df.empty:
 record_type = "Account"
 # set wait period
 wait = "10"
+# set dml operation to "import", not "insert"
+dml = "import"
 # get job id from insert batch job
-job_id = sf_cli.insert_records_to_sf(org, csv_file_name, record_type, wait)
+job_id = sf_cli.upload_csv_to_sf_cli(org, dml, csv_file_name, record_type, wait)
 
 #-------------------------------------------------------------------------------
 # Step 9. retrieve results using job_id.
