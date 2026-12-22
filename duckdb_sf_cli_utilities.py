@@ -202,11 +202,10 @@ class SF_CLI_Utility():
         response = json.loads(result.stdout)
         # get results of job
         result_data = response.get("result", {})
-
         # SF CLI typically returns file paths or filenames in 'result'
         success_file = result_data.get("successFilePath") or f"{job_id}_success.csv"
         failed_file = result_data.get("failedFilePath") or f"{job_id}_failed.csv"
-
+        # return both success and failed file as tuple
         return success_file, failed_file
 
 
