@@ -56,7 +56,7 @@ log.info(f"[Initialize duckdb connection with mssql db: {mssql_database}]")
 # Ensure "FROM community" is explicitly included
 connection.sql("FORCE INSTALL mssql FROM community; LOAD mssql;")
 # attach mssql to duckdb
-connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
+connection.sql(f"ATTACH 'Server={mssql_server};Database={mssql_database};Trusted_Connection={mssql_trusted_connection};Encrypt=yes;TrustServerCertificate=yes' AS mssql_db (TYPE mssql);")
 
 #-------------------------------------------------------------------------------
 # Step 2. query records from staging table with duckdb
@@ -279,41 +279,44 @@ FROM mssql_scan('mssql_db', '
 # set path of csv for duckdb to read
 accounts_to_insert_csv = "CSV/INPUTS/accounts_to_insert.csv"
 
-# if table exists
-if table_exists:
-    # truncate table if df is empty, purge previous run results
-    if accounts_to_insert_df.empty:
-        log.info(f"[Purging records from mssql table: {new_table_name}]")
-        connection.execute(f"""
-            TRUNCATE TABLE mssql_db.dbo.{new_table_name}
-        """)
-        log.info(f"[Completed purging records from mssql table: {new_table_name}]")
-    if not accounts_to_insert_df.empty:
-        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
-        connection.execute(f"""
-            INSERT INTO mssql_db.dbo.{new_table_name}
-            SELECT src.*
-            FROM read_csv('{accounts_to_insert_csv}', auto_detect=True) AS src
-            WHERE NOT EXISTS (
-                SELECT 1
-                FROM mssql_db.dbo.{new_table_name} AS tgt
-                WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
-            );
-        """)
-        log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
-# if table does not exist
-if not table_exists:
-    if accounts_to_insert_df.empty:
-        # do nothing
-        pass
-    if not accounts_to_insert_df.empty:
-        # upload file to mssql
-        log.info(f"[Upload success csv to mssql table: {new_table_name}]")
-        connection.execute(f"""
-            CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
-            SELECT * FROM read_csv('{accounts_to_insert_csv}');
-        """)
-        log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+# I think the below is already ran above and is redundant
+# ran a single test and seems to work without it.
+
+# # if table exists
+# if table_exists:
+#     # truncate table if df is empty, purge previous run results
+#     if accounts_to_insert_df.empty:
+#         log.info(f"[Purging records from mssql table: {new_table_name}]")
+#         connection.execute(f"""
+#             TRUNCATE TABLE mssql_db.dbo.{new_table_name}
+#         """)
+#         log.info(f"[Completed purging records from mssql table: {new_table_name}]")
+#     if not accounts_to_insert_df.empty:
+#         log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+#         connection.execute(f"""
+#             INSERT INTO mssql_db.dbo.{new_table_name}
+#             SELECT src.*
+#             FROM read_csv('{accounts_to_insert_csv}', auto_detect=True) AS src
+#             WHERE NOT EXISTS (
+#                 SELECT 1
+#                 FROM mssql_db.dbo.{new_table_name} AS tgt
+#                 WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
+#             );
+#         """)
+#         log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
+# # if table does not exist
+# if not table_exists:
+#     if accounts_to_insert_df.empty:
+#         # do nothing
+#         pass
+#     if not accounts_to_insert_df.empty:
+#         # upload file to mssql
+#         log.info(f"[Upload success csv to mssql table: {new_table_name}]")
+#         connection.execute(f"""
+#             CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
+#             SELECT * FROM read_csv('{accounts_to_insert_csv}');
+#         """)
+#         log.info(f"[Completed upload success csv to mssql table: {new_table_name}]")
 
 #-------------------------------------------------------------------------------
 # Step 8. use sf cli to upload csv data into sf org.
