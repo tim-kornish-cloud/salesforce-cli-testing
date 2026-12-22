@@ -133,7 +133,7 @@ accounts_to_update_df = pd.concat([accounts_to_update_df, failing_row], ignore_i
 
 # check if accounts_to_update_df is empty
 update_table_name = "plr_accounts_to_update"
-# if empty log df is empty, exit script
+
 table_exists = connection.execute(f"""
     SELECT COUNT(*)
     FROM mssql_scan('mssql_db', '
