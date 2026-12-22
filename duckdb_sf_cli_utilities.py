@@ -9,17 +9,16 @@ Description:
              SF_CLI_Utility:
                 - add_org_to_sf_cli_list
                 - query_salesforce_org
-                - insert_records_to_sf
-                - update_records_in_sf
-                - delete_records_from_sf
+                - upload_csv_to_sf_cli
+                - retrieve_job_results
             DuckDB_Utility
                 - establish_duck_db_connection
                 - query_records_from_db
+                - execute_dml_query
                 - register_dataframe
                 - check_if_table_exists
                 - trucate_table_in_db
-                - upload_entire_dataset_to_db
-                - upload_dataset_delta_to_db
+                - confirm_continue
 """
 
 # used to interact with mssql db
@@ -49,6 +48,7 @@ class SF_CLI_Utility():
         # default constructor
         # nothing here
         pass
+
     def add_org_to_sf_cli_list(self, org_alias):
         """
             Description: Log into sf org to enable sf cli to interact with salesforce org
@@ -58,11 +58,33 @@ class SF_CLI_Utility():
             Return:
                         None, no return, just create an entry in sf cli org list
         """
-        pass
+        command = [
+            "sf",
+            "org",
+            "login",
+            "web",
+            "--alias",
+            f"{org_alias}"
+        ]
+
+        # Execute the command
+        log.info(f"[Establishing connection to sf cli with org: {org_alias}]")
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
+        )
+        # Check if the command succeeded
+        if result.returncode == 0:
+          log.info("[Command succeeded]")
+        else:
+          log.exception(f"[Command failed: {result.stderr or result.stdout}]")
 
     def query_salesforce_org(self, org, query, result_format, *, output_file = None, return_result = False):
         """
-            Description:
+            Description: Upload a query string to retrieve records from salesforce through csv.
+                         Set a result format and output file for where to store the results
 
             Parameters:
                         org                     - string, sf org alias name
@@ -98,14 +120,14 @@ class SF_CLI_Utility():
             ]
 
         # Execute the command
-        log.info(f"[Querying Accounts records from org: {org}]")
+        log.info(f"[Querying records from org: {org}]")
         result = subprocess.run(
             command,
             capture_output=True,
             text=True,
             shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
         )
-        log.info(f"[Completed querying Accounts records from org: {org}]")
+        log.info(f"[Completed querying records from org: {org}]")
 
         # Check if the command succeeded
         if result.returncode == 0:
@@ -117,135 +139,21 @@ class SF_CLI_Utility():
             log.info(f"[Returning result]")
             return result
 
-    def insert_records_to_sf(self, org, filename, record_type, wait_time):
-        """
-            Description
-            Parameters:
-            Return:
-        """
-        # set up list of commands to execute with sf cli
-        command = [
-            "sf",
-            "data",
-            "import",
-            "bulk",
-            "--file", f"{filename}",
-            "--sobject", f"{record_type}",
-            "--target-org", f"{org}",
-            "--wait", f"{wait_time}",
-            "--json"
-        ]
-        # Execute the command
-        log.info(f"[Executing sf cli command on org: {org}, Upload new Accounts]")
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
-        )
-        log.info(f"[Completed sf cli command on org: {org}, Upload new Accounts]")
-
-        # Check if the command succeeded
-        if result.returncode == 0:
-          log.info("[Upload succeeded]")
-          response = json.loads(result.stdout)
-          job_id = response['result']['jobId']
-        else:
-          log.exception(f"[Upload contains error: {result.stderr or result.stdout}]")
-          response = json.loads(result.stdout)
-          job_id = response['data']['jobId']
-        return job_id
-
-    def update_records_in_sf(self, org, filename, record_type, wait_time):
-        """
-            Description
-            Parameters:
-            Return:
-        """
-        # set up list of commands to execute with sf cli
-        command = [
-            "sf",
-            "data",
-            "update",
-            "bulk",
-            "--file", f"{filename}",
-            "--sobject", f"{record_type}",
-            "--target-org", f"{org}",
-            "--wait", f"{wait_time}",
-            "--json"
-        ]
-
-        # Execute the command
-        log.info(f"[Executing update of Accounts sf cli command on org: {org}]")
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
-        )
-        log.info(f"[Completed update of Accounts sf cli command on org: {org}]")
-
-        # Check if the command succeeded
-        if result.returncode == 0:
-          log.info(f"[Command succeeded: {result.stdout}]")
-          # get job id from sf cli update job
-          response = json.loads(result.stdout)
-          job_id = response['result']['jobId']
-        else:
-          log.exception(f"[Command failed: {result.stderr or result.stdout}]")
-          # get job id from sf cli update job
-          response = json.loads(result.stdout)
-          job_id = response['data']['jobId']
-        return job_id
-
-    def delete_records_from_sf(self, org, filename, record_type, wait_time):
-        """
-            Description
-            Parameters:
-            Return:
-        """
-        # set up list of commands to execute with sf cli
-        command = [
-            "sf",
-            "data",
-            "delete",
-            "bulk",
-            "--file", f"{filename}",
-            "--sobject", f"{record_type}",
-            "--target-org", f"{org}",
-            "--wait", f"{wait_time}",
-            "--json"
-        ]
-
-        # Execute the command
-        log.info(f"[Executing delete of Accounts sf cli command on org: {org}]")
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
-        )
-        log.info(f"[Completed delete of Accounts sf cli command on org: {org}]")
-
-        # Check if the command succeeded
-        if result.returncode == 0:
-          log.info(f"[Command succeeded: {result.stdout}]")
-          # get job id from sf cli update job
-          response = json.loads(result.stdout)
-          job_id = response['result']['jobId']
-        else:
-          log.exception(f"[Command failed: {result.stderr or result.stdout}]")
-          # get job id from sf cli update job
-          response = json.loads(result.stdout)
-          job_id = response['data']['jobId']
-        return job_id
-
     def upload_csv_to_sf_cli(self, org, dml, filename, record_type, wait_time):
         """
-            Description:
+            Description: upload a csv through the sf cli using the following operations:
+                         import, update, delete
             Parameters:
+                         org            - string, salesforce org alias created when logging in through sf cli
+                         dml            - string, options: 'import', 'update', 'delete'
+                         filename       - string, csv filename path
+                         record_type    - string, sObject type
+                         wait_time      - string/int, number of minutes to wait for job to be executed before job id
             Return:
+                         job_id         - string, 18 character string of apex job Id
         """
+        if dml not in ('import', 'update', 'delete'):
+            raise ValueError(f'Unsupported DML: {dml}. dml must be one of: import, update, delete.')
         # set up list of commands to execute with sf cli
         command = [
             "sf",
@@ -284,9 +192,12 @@ class SF_CLI_Utility():
 
     def retrieve_job_results(self, org, job_id):
         """
-            Description
+            Description: Upload a job_id through the sf cli to retrieve the success and failure results of a batch job.
             Parameters:
+                         org                    - string, salesforce alias used by sf cli
+                         job_id                 - string, 18 character apex job id
             Return:
+                         success/failure files  - Tuple of strings, holding both file pathes
         """
         command = [
               "sf",
@@ -326,6 +237,7 @@ class DuckDB_Utility():
         # default constructor
         # nothing here
         pass
+
     def establish_mssql_duck_db_connection(self, server, database, trusted_connection, alias):
         """
             Description: Establish connection between duckdb package and mssql database, this currently only uses a trusted connection.
@@ -352,7 +264,8 @@ class DuckDB_Utility():
 
     def query_records_from_db(self, connection, query):
         """
-            Description: Query records from mssql connection and return a pandas dataframe
+            Description: Query records from mssql connection and return a pandas dataframe.
+                         Primarily used for SELECT statements
             Parameters:
                          connection - duckdb connection
                          query      - string, query to perform against mssql db
@@ -364,7 +277,8 @@ class DuckDB_Utility():
 
     def execute_dml_query(self, connection, query):
         """
-            Description:
+            Description: perform SQL statment to INSERT, UDPATE, or DELETE records in MSSQL table
+                         Use query_records_from_db for SELECT statements
             Parameters:
                          connection - duckdb connection
                          query      - string, query to perform against mssql db
@@ -377,7 +291,7 @@ class DuckDB_Utility():
 
     def register_dataframe(self, connection, df, df_name):
         """
-            Description: Query records from mssql connection and return a pandas dataframe
+            Description: Register a pandas dataframe in case duckdb cannot see it due to scope mismatch
             Parameters:
                          connection - duckdb connection
                          df         - pandas dataframe, df to be registered
@@ -412,7 +326,7 @@ class DuckDB_Utility():
 
     def truncate_table_in_db(self, connection, db, schema, table):
         """
-            Description: Execute query to truncate a table
+            Description: Execute query to truncate a table purging records
             Parameters:
                     connection  - duck db connection
                     db          - string, db name
@@ -429,7 +343,8 @@ class DuckDB_Utility():
 
     def confirm_continue(self, prompt="Do you want to continue? (y/n): "):
         """
-            Description: use to request permission to purge tables
+            Description: Use to request permission to continue to next step in script.
+                         Currently used when determining which reporting tables to purge.
             Parameters:
                     prompt - string, question for prompt on which tables to purge: insert, update, delete
             Return:
