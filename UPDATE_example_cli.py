@@ -3,7 +3,7 @@ Author: Timothy Kornish
 Created Date: December 18, 2026
 Description:
              Step 1. set up connection to mssql.
-             Step 2. Query migrated accounts to delete from sf org
+             Step 2. Query migrated accounts to update from sf org
              Step 3. Join sf migrated accounts with mssql db accounts to pull in fields to update
              Step 4. Add row that should fallout to test failure response
              Step 5. Upload accounts to update to pre load reporting table
