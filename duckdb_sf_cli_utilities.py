@@ -155,19 +155,89 @@ class SF_CLI_Utility():
           job_id = response['data']['jobId']
         return job_id
 
-    def update_records_in_sf():
+    def update_records_in_sf(self, org, filename, record_type, wait_time):
         """
             Description
             Parameters:
             Return:
         """
-        pass
+        # set up list of commands to execute with sf cli
+        command = [
+            "sf",
+            "data",
+            "update",
+            "bulk",
+            "--file", f"{filename}",
+            "--sobject", f"{record_type}",
+            "--target-org", f"{org}",
+            "--wait", f"{wait_time}",
+            "--json"
+        ]
+
+        # Execute the command
+        log.info(f"[Executing update of Accounts sf cli command on org: {org}]")
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
+        )
+        log.info(f"[Completed update of Accounts sf cli command on org: {org}]")
+
+        # Check if the command succeeded
+        if result.returncode == 0:
+          log.info(f"[Command succeeded: {result.stdout}]")
+          # get job id from sf cli update job
+          response = json.loads(result.stdout)
+          job_id = response['result']['jobId']
+        else:
+          log.exception(f"[Command failed: {result.stderr or result.stdout}]")
+          # get job id from sf cli update job
+          response = json.loads(result.stdout)
+          job_id = response['data']['jobId']
+        return job_id
+
     def delete_records_from_sf():
         """
             Description
             Parameters:
             Return:
         """
+        # set up list of commands to execute with sf cli
+        command = [
+            "sf",
+            "data",
+            "delete",
+            "bulk",
+            "--file", f"{filename}",
+            "--sobject", f"{record_type}",
+            "--target-org", f"{org}",
+            "--wait", f"{wait_time}",
+            "--json"
+        ]
+
+        # Execute the command
+        log.info(f"[Executing update of Accounts sf cli command on org: {org}]")
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
+        )
+        log.info(f"[Completed update of Accounts sf cli command on org: {org}]")
+
+        # Check if the command succeeded
+        if result.returncode == 0:
+          log.info(f"[Command succeeded: {result.stdout}]")
+          # get job id from sf cli update job
+          response = json.loads(result.stdout)
+          job_id = response['result']['jobId']
+        else:
+          log.exception(f"[Command failed: {result.stderr or result.stdout}]")
+          # get job id from sf cli update job
+          response = json.loads(result.stdout)
+          job_id = response['data']['jobId']
+        return job_id
         pass
     def retrieve_job_results(self, org, job_id):
         """
@@ -207,7 +277,6 @@ class SF_CLI_Utility():
         failed_file = result_data.get("failedFilePath") or f"{job_id}_failed.csv"
         # return both success and failed file as tuple
         return success_file, failed_file
-
 
 class DuckDB_Utility():
     def __init__(self):
