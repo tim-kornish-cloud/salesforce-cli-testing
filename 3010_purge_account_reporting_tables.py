@@ -51,7 +51,7 @@ purge_insert_records = duck_db.confirm_continue("Purge all insert reporting tabl
 
 if purge_insert_records:
     # purge account reporting tables in mssql
-    tables_to_purge = ["ris_migrated_accounts", "rif_migrated_accounts", "plr_accounts_already_loaded", "plr_accounts_to_insert"]
+    tables_to_purge = ["rus_inserted_accounts", "ruf_inserted_accounts", "plr_accounts_already_loaded", "plr_accounts_to_insert"]
 
     for table in tables_to_purge:
         duck_db.truncate_table_in_db(connection, mssql_alias, mssql_schema, table)
@@ -61,7 +61,7 @@ if purge_insert_records:
 purge_update_records = duck_db.confirm_continue("Purge all update reporting tables (y/n): ")
 
 if purge_update_records:
-    tables_to_purge = ["plr_accounts_to_update", "ruf_migrated_accounts", "rus_migrated_accounts"]
+    tables_to_purge = ["plr_accounts_to_update", "ruf_updated_accounts", "rus_updated_accounts"]
     for table in tables_to_purge:
         duck_db.truncate_table_in_db(connection, mssql_alias, mssql_schema, table)
 

@@ -144,7 +144,7 @@ if os.path.exists(success_file):
         # get success csv file path
         csv_path = "CSV/RESULTS/delete_migrated_account_success.csv"
         # set new table name to upload success report to
-        result_delete_success_table_name = "rds_migrated_accounts"
+        result_delete_success_table_name = "rus_deleted_accounts"
         table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_delete_success_table_name)
         if table_exists:
             query = f"""
@@ -176,7 +176,7 @@ if os.path.exists(failed_file):
         # get success csv file path
         csv_path = "CSV/RESULTS/delete_migrated_account_fallout.csv"
         # set new table name to upload fallout report to
-        result_delete_fallout_table_name = "rdf_migrated_accounts"
+        result_delete_fallout_table_name = "ruf_deleted_accounts"
         table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_delete_fallout_table_name)
         if table_exists:
             query = f"""

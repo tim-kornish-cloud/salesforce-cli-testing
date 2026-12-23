@@ -257,7 +257,7 @@ if os.path.exists(success_file):
         # get success csv file path
         csv_path = "CSV/RESULTS/insert_migrated_account_success.csv"
         # set new table name to upload success report to
-        result_insert_success_table_name = "ris_migrated_accounts"
+        result_insert_success_table_name = "rus_inserted_accounts"
         table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_success_table_name)
         if table_exists:
             query = f"""
@@ -289,7 +289,7 @@ if os.path.exists(failed_file):
         # get success csv file path
         csv_path = "CSV/RESULTS/insert_migrated_account_fallout.csv"
         # set new table name to upload fallout report to
-        result_insert_fallout_table_name = "rif_migrated_accounts"
+        result_insert_fallout_table_name = "ruf_inserted_accounts"
         table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_fallout_table_name)
         if table_exists:
             query = f"""
