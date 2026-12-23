@@ -184,7 +184,10 @@ class SF_CLI_Utility():
           log.info(f"[Command succeeded: {result.stdout}]")
           # get job id from sf cli update job
           response = json.loads(result.stdout)
-          job_id = response['result']['jobId']
+          if dml in ['import', 'update']:
+              job_id = response['result']['jobId']
+          if dml in ['delete']:
+              job_id = response['result']['jobInfo']['id']
         else:
           log.exception(f"[Command failed: {result.stderr or result.stdout}]")
           # get job id from sf cli update job
@@ -210,14 +213,14 @@ class SF_CLI_Utility():
               "--target-org", f"{org}",
               "--json",
         ]
-        log.info(f"[Retrieving job results for insert on job: {job_id}]")
+        log.info(f"[Retrieving job results for job: {job_id}]")
         result = subprocess.run(
             command,
             capture_output=True,
             text=True,
             shell=True,  # Often required on Windows to resolve the 'sf' PATH shim
         )
-        log.info(f"[Retrieved job results for insert on job: {job_id}]")
+        log.info(f"[Retrieved job results for job: {job_id}]")
         # check if job retrieval worked
         if result.returncode == 0:
           log.info("[Job results retrieval succeeded]")
