@@ -234,7 +234,7 @@ class SF_CLI_Utility():
         # return both success and failed file as tuple
         return success_file, failed_file
 
-    def upload_large_dataset(self, org, dml, filename, record_type, wait_time, batch_size):
+    def upload_large_dataset(self, df, org, dml, record_type, wait_time, batch_size):
         """
             Description: Split a data set into multiple batches based on batch_size.
                          Load data set into pandas dataframe,
@@ -248,22 +248,58 @@ class SF_CLI_Utility():
 
 
             Parameters:
-                         org,
-                         dml,
-                         filename,
-                         record_type,
-                         wait_time,
+                         df
+                         org
+                         dml
+                         filename
+                         record_type
+                         wait_time
                          batch_size
             Return:
                          success/failure files  - Tuple of strings, holding both file pathes
         """
-        output_dir = Path("batches")
-        output_dir.mkdir(exist_ok=True)
-        
-        for i, chunk in enumerate(pd.read_csv(filename, chunksize=batch_size), start=1):
-            output_file = output_dir / f"batch_{i:03d}.csv"
-            chunk.to_csv(output_file, index=False)
+        def chunk_dataframe(df, chunk_size):
+            for i in range(0, len(df), chunk_size):
+                yield df.iloc[i : i + chunk_size]
 
+        batches_folder_file_prefix = "./CSV/BATCHES/batch_"
+        batch_files = []
+        log.info(f"[Split dataset into batches with batch size: {batch_size}.]")
+        # Iterate directly over the chunks
+        for index, chunk in enumerate(chunk_dataframe(df, batch_size)):
+            chunk.to_csv(f"{batches_folder_file_prefix}{index}.csv", index=False)
+            batch_files.append(f"{batches_folder_file_prefix}{index}.csv")
+        # iterate through batches and generate list of job ids after uploading each batch
+        job_ids = []
+        log.info(f"[Upload batches 1 by 1 and retrieve job ids.]")
+        for batch in batch_files:
+            job_id = self.upload_csv_to_sf_cli(org, dml, batch, record_type, wait_time)
+            job_ids.append(job_id)
+        # iterate through list of job ids and retrieve results for each
+        success_files = []
+        fallout_files = []
+        log.info(f"[Retrieve results of batches 1 by 1 using job ids.]")
+        for job_id in job_ids:
+            success_file, fallout_file = self.retrieve_job_results(org, job_id)
+            if Path(success_file).is_file() and os.path.getsize(success_file) > 2:
+                success_files.append(success_file)
+            if Path(fallout_file).is_file() and os.path.getsize(fallout_file) > 2:
+                fallout_files.append(fallout_file)
+        print(success_files)
+        print(fallout_files)
+        log.info(f"[Generate a dataframe for both success and fallout from upload.]")
+        # convert list of csvs into a success and fallout dataframe
+        success_df = pd.concat((pd.read_csv(file) for file in success_files), ignore_index = True)
+        fallout_df = pd.concat((pd.read_csv(file) for file in fallout_files), ignore_index = True)
+        # loop through success and fallout file list and purge from directory
+        log.info(f"[Purge success and fallout files from current directory.]")
+        for file in success_files:
+            os.remove(file)
+        for file in fallout_files:
+            os.remove(file)
+        log.info(f"[Return success adn fallout dataframes.]")
+        # return success and fallout dataframes
+        return success_df, fallout_df
 
 class DuckDB_Utility():
     def __init__(self):
