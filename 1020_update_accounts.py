@@ -103,7 +103,7 @@ duck_db.register_dataframe(connection, accounts_to_update_df, "accounts_to_updat
 #-------------------------------------------------------------------------------
 
 # set up pre load report table for updating accounts
-pre_load_report_update_table_name = "plr_accounts_to_update"
+pre_load_report_update_table_name = "plr_1020_accounts_to_update"
 
 query = f"""
     CREATE OR REPLACE TABLE {mssql_alias}.{mssql_schema}.{pre_load_report_update_table_name} AS
@@ -121,91 +121,89 @@ csv_file_name = "./CSV/INPUTS/upload_accounts_to_update.csv"
 log.info(f"[Output csv file of account with joined fields for update: {csv_file_name}]")
 # remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
 accounts_to_update_df.to_csv(csv_file_name, index = False)
-# set record type to be updated
+
+#-------------------------------------------------------------------------------
+# Step 7. use sf cli to update account data in sf org and retrieve results.
+#-------------------------------------------------------------------------------
+
+# set sf org to query accounts from
+org = "RCA-testing"
+# set dml operation to "import", not "insert"
+dml = "update"
+# set record type
 record_type = "Account"
 # set wait period
-wait = "10"
-# set dml operation to "update"
-dml = "update"
-# get job id from insert batch job
-job_id = sf_cli.upload_csv_to_sf_cli(org, dml, csv_file_name, record_type, wait)
+wait_time = "10"
+# batch size set to 7
+batch_size = 10
+# upload dataset to batch function
+success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_update_df,
+                                                     org = org,
+                                                     dml = dml,
+                                                     record_type = record_type,
+                                                     wait_time = wait_time,
+                                                     batch_size = batch_size)
+#-------------------------------------------------------------------------------
+# Step 8. Upload results to mssql tables
+#-------------------------------------------------------------------------------
 
-#-------------------------------------------------------------------------------
-# Step 7. retrieve results from update using job_id.
-#-------------------------------------------------------------------------------
-
-# get result of job
-success_file, failed_file = sf_cli.retrieve_job_results(org, job_id)
-
-#-------------------------------------------------------------------------------
-# Step 8. Upload both success and failure results to mssql db.
-#-------------------------------------------------------------------------------
+# register success and fallout dataframes with duckdb
+duck_db.register_dataframe(connection, success_df, "success_df")
+duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 
 # set up new filenames for success and fallout csv
 new_success_filename = "./CSV/RESULTS/update_migrated_account_success.csv"
 new_fallout_filename = "./CSV/RESULTS/update_migrated_account_fallout.csv"
 
-# check if success file exists, if so move csv to appropriate folder then upload to mssql
-if os.path.exists(success_file):
-    log.info(f"[Move success csv to new location for job: {job_id}]")
-    df_success = pd.read_csv(success_file)
-    # remove csv with job id from current directory after placing in new subfolder
-    os.remove(success_file)
-    # check the file is not empty
-    if not df_success.empty:
-        df_success.to_csv(new_success_filename, index = False)
-        # get success csv file path
-        csv_path = "CSV/RESULTS/update_migrated_account_success.csv"
-        # set new table name to upload success report to
-        result_update_success_table_name = "rus_updated_accounts"
-        table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_success_table_name)
-        if table_exists:
-            query = f"""
-                INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_success_table_name}
-                SELECT src.*
-                FROM read_csv('{csv_path}', auto_detect=True) AS src
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS tgt
-                    WHERE tgt.sf__Id = src.sf__Id
-                );
-            """
-            duck_db.execute_dml_query(connection, query)
-        if not table_exists:
-            query = f"""
-                CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS
-                SELECT * FROM read_csv('{csv_path}');
-            """
-            duck_db.execute_dml_query(connection, query)
-# check if fallout file exists, if so move csv to appropriate folder then upload to mssql
-if os.path.exists(failed_file):
-    log.info(f"[Move fallout csv to new location for job: {job_id}]")
-    df_fallout = pd.read_csv(failed_file)
-    # remove csv with job id from current directory after placing in new subfolder
-    os.remove(failed_file)
-    # check the file is not empty
-    if not df_fallout.empty:
-        df_fallout.to_csv(new_fallout_filename, index = False)
-        # get success csv file path
-        csv_path = "CSV/RESULTS/update_migrated_account_fallout.csv"
-        # set new table name to upload fallout report to
-        result_update_fallout_table_name = "ruf_updated_accounts"
-        table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_fallout_table_name)
-        if table_exists:
-            query = f"""
-                INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name}
-                SELECT src.*
-                FROM read_csv('{csv_path}', auto_detect=True) AS src
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS tgt
-                    WHERE tgt.sf__Id = src.sf__Id
-                );
-            """
-            duck_db.execute_dml_query(connection, query)
-        if not table_exists:
-            query = f"""
-                CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS
-                SELECT * FROM read_csv('{csv_path}');
-            """
-            duck_db.execute_dml_query(connection, query)
+
+if not success_df.empty:
+    success_df.to_csv(new_success_filename, index = False)
+    # get success csv file path
+    csv_path = "CSV/RESULTS/update_migrated_account_success.csv"
+    # set new table name to upload success report to
+    result_update_success_table_name = "rus_1020_updated_accounts"
+    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_success_table_name)
+    if table_exists:
+        query = f"""
+            INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_success_table_name}
+            SELECT src.*
+            FROM read_csv('{csv_path}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS tgt
+                WHERE tgt.sf__Id = src.sf__Id
+            );
+        """
+        duck_db.execute_dml_query(connection, query)
+    if not table_exists:
+        query = f"""
+            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS
+            SELECT * FROM read_csv('{csv_path}');
+        """
+        duck_db.execute_dml_query(connection, query)
+
+if not fallout_df.empty:
+    fallout_df.to_csv(new_fallout_filename, index = False)
+    # get success csv file path
+    csv_path = "CSV/RESULTS/update_migrated_account_fallout.csv"
+    # set new table name to upload fallout report to
+    result_update_fallout_table_name = "ruf_1020_updated_accounts"
+    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_fallout_table_name)
+    if table_exists:
+        query = f"""
+            INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name}
+            SELECT src.*
+            FROM read_csv('{csv_path}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS tgt
+                WHERE tgt.sf__Id = src.sf__Id
+            );
+        """
+        duck_db.execute_dml_query(connection, query)
+    if not table_exists:
+        query = f"""
+            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS
+            SELECT * FROM read_csv('{csv_path}');
+        """
+        duck_db.execute_dml_query(connection, query)

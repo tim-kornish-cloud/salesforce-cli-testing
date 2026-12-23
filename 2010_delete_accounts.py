@@ -89,7 +89,7 @@ duck_db.register_dataframe(connection, accounts_to_delete_df, "accounts_to_delet
 #-------------------------------------------------------------------------------
 
 # set new table name for accounts to delete
-new_table_name = "plr_accounts_to_delete"
+new_table_name = "plr_2010_accounts_to_delete"
 
 # report accounts to delete to mssql table if csv is not empty
 if not accounts_to_delete_df.empty:
@@ -107,92 +107,89 @@ accounts_to_delete_df.to_csv(input_file, index = False)
 #-------------------------------------------------------------------------------
 # Step 5. Use sf cli to upload csv data into sf org to delete accounts
 #-------------------------------------------------------------------------------
-# set record type to delete
-record_type = "Account"
-# set wait time for job to complete
-wait = "10"
-# set dml operation to "delete"
+
+# set sf org to query accounts from
+org = "RCA-testing"
+# set dml operation to "import", not "insert"
 dml = "delete"
-# delete records from sf org
-job_id = sf_cli.upload_csv_to_sf_cli(org, dml, input_file, record_type, wait)
+# set record type
+record_type = "Account"
+# set wait period
+wait_time = "10"
+# batch size set to 7
+batch_size = 10
+# upload dataset to batch function
+success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_delete_df,
+                                                     org = org,
+                                                     dml = dml,
+                                                     record_type = record_type,
+                                                     wait_time = wait_time,
+                                                     batch_size = batch_size)
 
 #-------------------------------------------------------------------------------
-# Step 6. Retrieve delete job results using job_id.
+#  Step 6. Upload both success and failure results to mssql db.
 #-------------------------------------------------------------------------------
 
-# get result of job
-success_file, failed_file = sf_cli.retrieve_job_results(org, job_id)
-
-#-------------------------------------------------------------------------------
-#  Step 7. Upload both success and failure results to mssql db.
-#-------------------------------------------------------------------------------
-
+# register success and fallout dataframes with duckdb
+duck_db.register_dataframe(connection, success_df, "success_df")
+duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 
 # set up new filenames for success and fallout csv
 new_success_filename = "./CSV/RESULTS/delete_migrated_account_success.csv"
 new_fallout_filename = "./CSV/RESULTS/delete_migrated_account_fallout.csv"
 
-# check if success file exists, if so move csv to appropriate folder then upload to mssql
-if os.path.exists(success_file):
-    log.info(f"[Move success csv to new location for job: {job_id}]")
-    df_success = pd.read_csv(success_file)
-    # remove csv with job id from current directory after placing in new subfolder
-    os.remove(success_file)
-    # check the file is not empty
-    if not df_success.empty:
-        df_success.to_csv(new_success_filename, index = False)
-        # get success csv file path
-        csv_path = "CSV/RESULTS/delete_migrated_account_success.csv"
-        # set new table name to upload success report to
-        result_delete_success_table_name = "rus_deleted_accounts"
-        table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_delete_success_table_name)
-        if table_exists:
-            query = f"""
-                INSERT INTO {mssql_alias}.{mssql_schema}.{result_delete_success_table_name}
-                SELECT src.*
-                FROM read_csv('{csv_path}', auto_detect=True) AS src
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM {mssql_alias}.{mssql_schema}.{result_delete_success_table_name} AS tgt
-                    WHERE tgt.sf__Id = src.sf__Id
-                );
-            """
-            duck_db.execute_dml_query(connection, query)
-        if not table_exists:
-            query = f"""
-                CREATE TABLE {mssql_alias}.{mssql_schema}.{result_delete_success_table_name} AS
-                SELECT * FROM read_csv('{csv_path}');
-            """
-            duck_db.execute_dml_query(connection, query)
-# check if fallout file exists, if so move csv to appropriate folder then upload to mssql
-if os.path.exists(failed_file):
-    log.info(f"[Move fallout csv to new location for job: {job_id}]")
-    df_fallout = pd.read_csv(failed_file)
-    # remove csv with job id from current directory after placing in new subfolder
-    os.remove(failed_file)
-    # check the file is not empty
-    if not df_fallout.empty:
-        df_fallout.to_csv(new_fallout_filename, index = False)
-        # get success csv file path
-        csv_path = "CSV/RESULTS/delete_migrated_account_fallout.csv"
-        # set new table name to upload fallout report to
-        result_delete_fallout_table_name = "ruf_deleted_accounts"
-        table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_delete_fallout_table_name)
-        if table_exists:
-            query = f"""
-                INSERT INTO {mssql_alias}.{mssql_schema}.{result_delete_fallout_table_name}
-                SELECT src.*
-                FROM read_csv('{csv_path}', auto_detect=True) AS src
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM {mssql_alias}.{mssql_schema}.{result_delete_fallout_table_name} AS tgt
-                    WHERE tgt.sf__Id = src.sf__Id
-                );
-            """
-            duck_db.execute_dml_query(connection, query)
-        if not table_exists:
-            query = f"""
-                CREATE TABLE {mssql_alias}.{mssql_schema}.{result_delete_fallout_table_name} AS
-                SELECT * FROM read_csv('{csv_path}');
-            """
-            duck_db.execute_dml_query(connection, query)
+
+# check the file is not empty
+if not success_df.empty:
+    success_df.to_csv(new_success_filename, index = False)
+    # get success csv file path
+    csv_path = "CSV/RESULTS/delete_migrated_account_success.csv"
+    # set new table name to upload success report to
+    result_delete_success_table_name = "rus_2010_deleted_accounts"
+    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_delete_success_table_name)
+    if table_exists:
+        query = f"""
+            INSERT INTO {mssql_alias}.{mssql_schema}.{result_delete_success_table_name}
+            SELECT src.*
+            FROM read_csv('{csv_path}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM {mssql_alias}.{mssql_schema}.{result_delete_success_table_name} AS tgt
+                WHERE tgt.sf__Id = src.sf__Id
+            );
+        """
+        duck_db.execute_dml_query(connection, query)
+    if not table_exists:
+        query = f"""
+            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_delete_success_table_name} AS
+            SELECT * FROM read_csv('{csv_path}');
+        """
+        duck_db.execute_dml_query(connection, query)
+
+
+# check the file is not empty
+if not fallout_df.empty:
+    fallout_df.to_csv(new_fallout_filename, index = False)
+    # get success csv file path
+    csv_path = "CSV/RESULTS/delete_migrated_account_fallout.csv"
+    # set new table name to upload fallout report to
+    result_delete_fallout_table_name = "ruf_2010_deleted_accounts"
+    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_delete_fallout_table_name)
+    if table_exists:
+        query = f"""
+            INSERT INTO {mssql_alias}.{mssql_schema}.{result_delete_fallout_table_name}
+            SELECT src.*
+            FROM read_csv('{csv_path}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM {mssql_alias}.{mssql_schema}.{result_delete_fallout_table_name} AS tgt
+                WHERE tgt.sf__Id = src.sf__Id
+            );
+        """
+        duck_db.execute_dml_query(connection, query)
+    if not table_exists:
+        query = f"""
+            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_delete_fallout_table_name} AS
+            SELECT * FROM read_csv('{csv_path}');
+        """
+        duck_db.execute_dml_query(connection, query)

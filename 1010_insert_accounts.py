@@ -10,9 +10,8 @@ Description:
              Step 5. Find already loaded accounts, upload report to mssql
              Step 6. Find delta net new accounts
              Step 7. Process results from df to CSV and upload to mssql table
-             Step 8. Use sf cli to upload csv data into sf org.
-             Step 9. Retrieve results using job_id.
-             Step 10. Upload both success and failure results to mssql db.
+             Step 8. use sf cli to upload account data into sf org and retrieve results.
+             Step 9. Upload results to mssql tables
 """
 # pull in utility classes to use duckdb
 from duckdb_sf_cli_utilities import SF_CLI_Utility, DuckDB_Utility
@@ -67,7 +66,7 @@ SELECT
     END AS Migrated_Record__c
 FROM {mssql_alias}.{mssql_schema}.{mssql_table}
 ORDER BY Account_Number_External_ID__c
-LIMIT 20;
+LIMIT 50;
 """
 
 # query records from
@@ -139,7 +138,7 @@ if os.path.getsize(loaded_accounts_file_path) > 2:
     accounts_already_loaded_df = duck_db.query_records_from_db(connection, loaded_accounts_query)
 
 # set report table name for accounts already loaded
-pre_load_report_table_name = "plr_accounts_already_loaded"
+pre_load_report_table_name = "plr_1010_accounts_already_loaded"
 
 table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, pre_load_report_table_name)
 
@@ -197,7 +196,7 @@ if not accounts_already_loaded_df.empty:
 # Step 7. process results from df to CSV and upload to mssql table
 #-------------------------------------------------------------------------------
 
-pre_load_report_table_name = "plr_accounts_to_insert"
+pre_load_report_table_name = "plr_1010_accounts_to_insert"
 
 # set up csv filename to be uploaded to salesforce
 csv_file_name = "./CSV/INPUTS/accounts_to_insert.csv"
@@ -218,94 +217,91 @@ if not accounts_to_insert_df.empty:
     duck_db.execute_dml_query(connection, query)
 
 #-------------------------------------------------------------------------------
-# Step 8. use sf cli to upload csv data into sf org.
+# Step 8. use sf cli to upload account data into sf org and retrieve results.
 #-------------------------------------------------------------------------------
 
-# set record type of csv file to upload records into salesforce
-record_type = "Account"
-# set wait period
-wait = "10"
+# set sf org to query accounts from
+org = "RCA-testing"
 # set dml operation to "import", not "insert"
 dml = "import"
-# get job id from insert batch job
-job_id = sf_cli.upload_csv_to_sf_cli(org, dml, csv_file_name, record_type, wait)
+# set record type
+record_type = "Account"
+# set wait period
+wait_time = "10"
+# batch size set to 7
+batch_size = 10
+# upload dataset to batch function
+success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_insert_df,
+                                                     org = org,
+                                                     dml = dml,
+                                                     record_type = record_type,
+                                                     wait_time = wait_time,
+                                                     batch_size = batch_size)
 
 #-------------------------------------------------------------------------------
-# Step 9. retrieve results using job_id.
+# Step 9. Upload results to mssql tables
 #-------------------------------------------------------------------------------
 
-# get result of job
-success_file, failed_file = sf_cli.retrieve_job_results(org, job_id)
-
-#-------------------------------------------------------------------------------
-# Step 10. Upload both success and failure results to mssql db.
-#-------------------------------------------------------------------------------
+# register success and fallout dataframes with duckdb
+duck_db.register_dataframe(connection, success_df, "success_df")
+duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 
 # set up new filenames for success and fallout csv
 new_success_filename = "./CSV/RESULTS/insert_migrated_account_success.csv"
 new_fallout_filename = "./CSV/RESULTS/insert_migrated_account_fallout.csv"
 
-# check if success file exists, if so move csv to appropriate folder then upload to mssql
-if os.path.exists(success_file):
-    log.info(f"[Move success csv to new location for job: {job_id}]")
-    df_success = pd.read_csv(success_file)
-    # remove csv with job id from current directory after placing in new subfolder
-    os.remove(success_file)
-    # check the file is not empty
-    if not df_success.empty:
-        df_success.to_csv(new_success_filename, index = False)
-        # get success csv file path
-        csv_path = "CSV/RESULTS/insert_migrated_account_success.csv"
-        # set new table name to upload success report to
-        result_insert_success_table_name = "rus_inserted_accounts"
-        table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_success_table_name)
-        if table_exists:
-            query = f"""
-                INSERT INTO {mssql_alias}.{mssql_schema}.{result_insert_success_table_name}
-                SELECT src.*
-                FROM read_csv('{csv_path}', auto_detect=True) AS src
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM {mssql_alias}.{mssql_schema}.{result_insert_success_table_name} AS tgt
-                    WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
-                );
-            """
-            duck_db.execute_dml_query(connection, query)
-        if not table_exists:
-            query = f"""
-                CREATE TABLE {mssql_alias}.{mssql_schema}.{result_insert_success_table_name} AS
-                SELECT * FROM read_csv('{csv_path}');
-            """
-            duck_db.execute_dml_query(connection, query)
-# check if fallout file exists, if so move csv to appropriate folder then upload to mssql
-if os.path.exists(failed_file):
-    log.info(f"[Move fallout csv to new location for job: {job_id}]")
-    df_fallout = pd.read_csv(failed_file)
-    # remove csv with job id from current directory after placing in new subfolder
-    os.remove(failed_file)
-    # check the file is not empty
-    if not df_fallout.empty:
-        df_fallout.to_csv(new_fallout_filename, index = False)
-        # get success csv file path
-        csv_path = "CSV/RESULTS/insert_migrated_account_fallout.csv"
-        # set new table name to upload fallout report to
-        result_insert_fallout_table_name = "ruf_inserted_accounts"
-        table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_fallout_table_name)
-        if table_exists:
-            query = f"""
-                INSERT INTO {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name}
-                SELECT src.*
-                FROM read_csv('{csv_path}', auto_detect=True) AS src
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name} AS tgt
-                    WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
-                );
-            """
-            duck_db.execute_dml_query(connection, query)
-        if not table_exists:
-            query = f"""
-                CREATE TABLE {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name} AS
-                SELECT * FROM read_csv('{csv_path}');
-            """
-            duck_db.execute_dml_query(connection, query)
+result_insert_success_table_name = "rus_inserted_accounts"
+result_insert_fallout_table_name = "ruf_inserted_accounts"
+
+if not success_df.empty:
+    success_df.to_csv(new_success_filename, index = False)
+    # get success csv file path
+    csv_path = "CSV/RESULTS/insert_migrated_account_success.csv"
+    # set new table name to upload success report to
+    result_insert_success_table_name = "rus_1010_inserted_accounts"
+    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_success_table_name)
+    if table_exists:
+        query = f"""
+            INSERT INTO {mssql_alias}.{mssql_schema}.{result_insert_success_table_name}
+            SELECT src.*
+            FROM read_csv('{csv_path}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM {mssql_alias}.{mssql_schema}.{result_insert_success_table_name} AS tgt
+                WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
+            );
+        """
+        duck_db.execute_dml_query(connection, query)
+    if not table_exists:
+        query = f"""
+            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_insert_success_table_name} AS
+            SELECT * FROM read_csv('{csv_path}');
+        """
+        duck_db.execute_dml_query(connection, query)
+
+# check the file is not empty
+if not fallout_df.empty:
+    fallout_df.to_csv(new_fallout_filename, index = False)
+    # get success csv file path
+    csv_path = "CSV/RESULTS/insert_migrated_account_fallout.csv"
+    # set new table name to upload fallout report to
+    result_insert_fallout_table_name = "ruf_1010_inserted_accounts"
+    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_fallout_table_name)
+    if table_exists:
+        query = f"""
+            INSERT INTO {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name}
+            SELECT src.*
+            FROM read_csv('{csv_path}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name} AS tgt
+                WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
+            );
+        """
+        duck_db.execute_dml_query(connection, query)
+    if not table_exists:
+        query = f"""
+            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name} AS
+            SELECT * FROM read_csv('{csv_path}');
+        """
+        duck_db.execute_dml_query(connection, query)
