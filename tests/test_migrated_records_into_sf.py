@@ -42,7 +42,14 @@ def test_migrated_accounts(setup_mssql_duckdb_connection):
     # set sf org to query accounts from
     sf_org = "RCA-testing"
     # set query of accounts with field to perform join on
-    query = "SELECT Name, Account_Number_External_ID__c, Migrated_Record__c, AnnualRevenue FROM Account WHERE Migrated_Record__c = True"
+    query = """SELECT
+                Name,
+                Account_Number_External_ID__c,
+                Migrated_Record__c,
+                AnnualRevenue
+              FROM Account
+              WHERE Migrated_Record__c = True
+              ORDER BY Account_Number_External_ID__c"""
     # set output file for accounts currently in salesforce org
     accounts_output_file = "./CSV/OUTPUTS/accounts_in_salesforce.csv"
     # set result format to csv
@@ -74,7 +81,7 @@ def test_migrated_accounts(setup_mssql_duckdb_connection):
         CAST(AnnualRevenue AS INT) AS AnnualRevenue
     FROM {mssql_alias}.{mssql_schema}.{mssql_table}
     ORDER BY Account_Number_External_ID__c
-    LIMIT 20;
+    LIMIT 50;
     """
     mssql_accounts_df = duck_db.query_records_from_db(connection, mssql_query)
 
@@ -83,10 +90,13 @@ def test_migrated_accounts(setup_mssql_duckdb_connection):
     #---------------------------------------------------------------------------
 
     # make sure all fields are in same order in both data sets
+    # make sure the data sets are sorted by the same columns
+    mssql_accounts_df = mssql_accounts_df.sort_values(by="Account_Number_External_ID__c", ascending=False)
+    sf_accounts_df = sf_accounts_df.sort_values(by="Account_Number_External_ID__c", ascending=False)
     # make sure both dataframe columns are of the same type
     # convert mssql column datatypes to be the same as salesforce datatypes
     mssql_accounts_df = mssql_accounts_df.astype(sf_accounts_df.dtypes)
-    
+
     #---------------------------------------------------------------------------
     # Step 4. assert frame equal to validate records are migrated correctly
     #---------------------------------------------------------------------------
