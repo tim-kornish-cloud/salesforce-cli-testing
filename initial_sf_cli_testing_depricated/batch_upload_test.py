@@ -64,7 +64,7 @@ SELECT
     END AS Migrated_Record__c
 FROM {mssql_alias}.{mssql_schema}.{mssql_table}
 ORDER BY Account_Number_External_ID__c
-LIMIT 20;
+LIMIT 50;
 """
 
 # query records from
@@ -98,14 +98,15 @@ record_type = "Account"
 # set wait period
 wait_time = "10"
 # batch size set to 7
-batch_size = 7
+batch_size = 10
 # upload dataset to batch function
 success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_df,
                                                      org = org,
                                                      dml = dml,
                                                      record_type = record_type,
                                                      wait_time = wait_time,
-                                                     batch_size = batch_size)
+                                                     batch_size = batch_size,
+                                                     use_multithreading = True)
 
 #-------------------------------------------------------------------------------
 # Step 5. Upload results to mssql tables

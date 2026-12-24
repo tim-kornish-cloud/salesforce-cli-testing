@@ -41,6 +41,9 @@ import json
 import sys
 # set up for staging batch files
 from pathlib import Path
+# set up multithreading
+import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
@@ -83,7 +86,8 @@ class SF_CLI_Utility():
         else:
           log.exception(f"[Command failed: {result.stderr or result.stdout}]")
 
-    def query_salesforce_org(self, org, query, result_format, *, output_file = None, return_result = False):
+    def query_salesforce_org(self, org, query, result_format, *,
+                            output_file = None, return_result = False):
         """
             Description: Upload a query string to retrieve records from salesforce through csv.
                          Set a result format and output file for where to store the results
@@ -237,71 +241,125 @@ class SF_CLI_Utility():
         # return both success and failed file as tuple
         return success_file, failed_file
 
-    def upload_large_dataset(self, df, org, dml, record_type, wait_time, batch_size):
+    def upload_large_dataset(self, df, org , dml, record_type, *, wait_time = 10,
+                            batch_size = 10, use_multithreading = False,
+                            max_workers = 5, cleanup_batches = False):
         """
-            Description: Split a data set into multiple batches based on batch_size.
-                         Load data set into pandas dataframe,
-                         split into multiple dataframes and generate load csv
-                         store csv names in list
-                         loop through csv_name_list and upload each individually,
-                         get job Id for each batch and save into job_id_list
-                         loop through job_id_list and retrieve results for each,
-                         use duck db to union all success and union all failure Files
-                         output union SQL to dataframe, and upload results to reporting tables
-
-
-            Parameters:
-                         df
-                         org
-                         dml
-                         filename
-                         record_type
-                         wait_time
-                         batch_size
-            Return:
-                         success/failure files  - Tuple of strings, holding both file pathes
+        Description: Split a DataFrame into CSV batches, upload them to Salesforce via CLI
+                     (sequentially or with ThreadPoolExecutor), retrieve job results, and
+                     return aggregated (success_df, fallout_df).
+        Parameters:
+                     df                     - dataframe of records to upload through sf cli
+                     org                    - string, org alias
+                     dml                    - string, options: import, update, delete
+                     record_type            - string, sObject
+                     wait_time              - string/int, number of minutes to wait for job to finish
+                     batch_size             - int, number of records per batch
+                     use_multithreading     - bool, load batches 1 by 1, or with multiple threads
+                     max_workers            - int, number of threads to use with multithreading
+                     cleanup_batches        - bool, clean up temporary files after executing jobs
+        return
+                     Dataframes             - tuple, aggregated (success_df, fallout_df)
         """
-        def chunk_dataframe(df, chunk_size):
-            for i in range(0, len(df), chunk_size):
-                yield df.iloc[i : i + chunk_size]
+        def _chunk_dataframe(dataframe, chunk_size):
+            for i in range(0, len(dataframe), chunk_size):
+                yield dataframe.iloc[i : i + chunk_size]
 
-        batches_folder_file_prefix = "./CSV/BATCHES/batch_"
+        def _concat_csvs(files):
+            if not files:
+                return pd.DataFrame()
+            return pd.concat((pd.read_csv(file) for file in files), ignore_index=True)
+
+        def _collect_result_files(results):
+            success_files = []
+            fallout_files = []
+            for success_file, fallout_file in results:
+                if success_file and Path(success_file).is_file() and os.path.getsize(success_file) > 2:
+                    success_files.append(success_file)
+                if fallout_file and Path(fallout_file).is_file() and os.path.getsize(fallout_file) > 2:
+                    fallout_files.append(fallout_file)
+            return success_files, fallout_files
+
+        batches_folder = Path("./CSV/BATCHES")
+        batches_folder.mkdir(parents=True, exist_ok=True)
+        batch_prefix = batches_folder / "batch_"
+
         batch_files = []
         log.info(f"[Split dataset into batches with batch size: {batch_size}.]")
-        # Iterate directly over the chunks
-        for index, chunk in enumerate(chunk_dataframe(df, batch_size)):
-            chunk.to_csv(f"{batches_folder_file_prefix}{index}.csv", index=False)
-            batch_files.append(f"{batches_folder_file_prefix}{index}.csv")
-        # iterate through batches and generate list of job ids after uploading each batch
-        job_ids = []
-        log.info(f"[Upload batches 1 by 1 and retrieve job ids.]")
-        for batch in batch_files:
-            job_id = self.upload_csv_to_sf_cli(org, dml, batch, record_type, wait_time)
-            job_ids.append(job_id)
-        # iterate through list of job ids and retrieve results for each
-        success_files = []
-        fallout_files = []
-        log.info(f"[Retrieve results of batches 1 by 1 using job ids.]")
-        for job_id in job_ids:
-            success_file, fallout_file = self.retrieve_job_results(org, job_id)
-            if Path(success_file).is_file() and os.path.getsize(success_file) > 2:
-                success_files.append(success_file)
-            if Path(fallout_file).is_file() and os.path.getsize(fallout_file) > 2:
-                fallout_files.append(fallout_file)
-        print(success_files)
-        print(fallout_files)
-        log.info(f"[Generate a dataframe for both success and fallout from upload.]")
-        # convert list of csvs into a success and fallout dataframe
-        success_df = pd.concat((pd.read_csv(file) for file in success_files), ignore_index = True)
-        fallout_df = pd.concat((pd.read_csv(file) for file in fallout_files), ignore_index = True)
-        # loop through success and fallout file list and purge from directory
-        log.info(f"[Purge success and fallout files from current directory.]")
-        for file in success_files:
-            os.remove(file)
-        for file in fallout_files:
-            os.remove(file)
-        log.info(f"[Return success adn fallout dataframes.]")
-        # return success and fallout dataframes
+        for index, chunk in enumerate(_chunk_dataframe(df, batch_size)):
+            batch_path = str(batch_prefix) + f"{index}.csv"
+            chunk.to_csv(batch_path, index=False)
+            batch_files.append(batch_path)
+
+        if not batch_files:
+            return pd.DataFrame(), pd.DataFrame()
+
+        raw_results = []
+
+        if not use_multithreading:
+            # 1. Upload sequentially
+            job_ids = []
+            log.info("[Upload batches 1 by 1 and retrieve job ids.]")
+            for batch in batch_files:
+                job_id = self.upload_csv_to_sf_cli(org, dml, batch, record_type, wait_time)
+                job_ids.append(job_id)
+
+            # 2. Retrieve results sequentially
+            log.info("[Retrieve results of batches 1 by 1 using job ids.]")
+            for job_id in job_ids:
+                raw_results.append(self.retrieve_job_results(org, job_id))
+        else:
+            workers = max(1, min(max_workers, len(batch_files)))
+
+            # 1. Upload batches concurrently (keep index so job order stays deterministic)
+            log.info(f"[Upload {len(batch_files)} batches with up to {workers} threads.]")
+            indexed_jobs = {}
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                future_to_idx = {
+                    executor.submit(
+                        self.upload_csv_to_sf_cli, org, dml, batch, record_type, wait_time
+                    ): idx
+                    for idx, batch in enumerate(batch_files)
+                }
+                for future in as_completed(future_to_idx):
+                    idx = future_to_idx[future]
+                    job_id = future.result()  # raises if a batch upload failed
+                    indexed_jobs[idx] = job_id
+                    log.info(f"[Batch {idx} uploaded -> job_id={job_id}]")
+
+            job_ids = [indexed_jobs[i] for i in range(len(batch_files))]
+
+            # 2. Retrieve results concurrently
+            log.info(f"[Retrieve results for {len(job_ids)} jobs with up to {workers} threads.]")
+            indexed_results = {}
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                future_to_idx = {
+                    executor.submit(self.retrieve_job_results, org, job_id): idx
+                    for idx, job_id in enumerate(job_ids)
+                }
+                for future in as_completed(future_to_idx):
+                    idx = future_to_idx[future]
+                    indexed_results[idx] = future.result()
+
+            raw_results = [indexed_results[i] for i in range(len(job_ids))]
+
+        success_files, fallout_files = _collect_result_files(raw_results)
+        log.info(f"Success files: {success_files}")
+        log.info(f"Fallout files: {fallout_files}")
+
+        log.info("[Generate a dataframe for both success and fallout from upload.]")
+        success_df = _concat_csvs(success_files)
+        fallout_df = _concat_csvs(fallout_files)
+
+        log.info("[Purge success and fallout files from disk.]")
+        for file in success_files + fallout_files:
+            Path(file).unlink(missing_ok=True)
+
+        if cleanup_batches:
+            for batch in batch_files:
+                Path(batch).unlink(missing_ok=True)
+
+        log.info("[Return success and fallout dataframes.]")
         return success_df, fallout_df
 
 class DuckDB_Utility():
