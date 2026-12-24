@@ -236,7 +236,9 @@ success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_insert_df,
                                                      dml = dml,
                                                      record_type = record_type,
                                                      wait_time = wait_time,
-                                                     batch_size = batch_size)
+                                                     batch_size = batch_size,
+                                                     use_multithreading = True,
+                                                     cleanup_batches = True)
 
 #-------------------------------------------------------------------------------
 # Step 9. Upload results to mssql tables
