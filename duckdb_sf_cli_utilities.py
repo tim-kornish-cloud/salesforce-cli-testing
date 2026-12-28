@@ -7,18 +7,18 @@ Description:
 
              Class & Functions:
              SF_CLI_Utility:
-                - add_org_to_sf_cli_list
-                - query_salesforce_org
-                - upload_csv_to_sf_cli
-                - retrieve_job_results
+- add_org_to_sf_cli_list
+- query_salesforce_org
+- upload_csv_to_sf_cli
+- retrieve_job_results
             DuckDB_Utility
-                - establish_duck_db_connection
-                - query_records_from_db
-                - execute_dml_query
-                - register_dataframe
-                - check_if_table_exists
-                - trucate_table_in_db
-                - confirm_continue
+- establish_duck_db_connection
+- query_records_from_db
+- execute_dml_query
+- register_dataframe
+- check_if_table_exists
+- trucate_table_in_db
+- confirm_continue
 """
 
 # used to interact with mssql db
@@ -44,17 +44,19 @@ from pathlib import Path
 # set up multithreading
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Iterator
+from typing import Literal
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
 
 class SF_CLI_Utility():
-    def __init__(self):
+    def __init__(self) -> None:
         # default constructor
         # nothing here
         pass
 
-    def add_org_to_sf_cli_list(self, org_alias):
+    def add_org_to_sf_cli_list(self, org_alias: str) -> None:
         """
             Description: Log into sf org to enable sf cli to interact with salesforce org
                          EXAMPLE: sf org login web --alias trailhead-org
@@ -86,8 +88,15 @@ class SF_CLI_Utility():
         else:
           log.exception(f"[Command failed: {result.stderr or result.stdout}]")
 
-    def query_salesforce_org(self, org, query, result_format, *,
-                            output_file = None, return_result = False):
+    def query_salesforce_org(
+        self,
+        org: str,
+        query: str,
+        result_format: Literal["json", "csv"],
+        *,
+        output_file: str | None = None,
+        return_result: bool = False,
+    ) -> subprocess.CompletedProcess[str] | None:
         """
             Description: Upload a query string to retrieve records from salesforce through csv.
                          Set a result format and output file for where to store the results
@@ -145,7 +154,14 @@ class SF_CLI_Utility():
             log.info(f"[Returning result]")
             return result
 
-    def upload_csv_to_sf_cli(self, org, dml, filename, record_type, wait_time):
+    def upload_csv_to_sf_cli(
+        self,
+        org: str,
+        dml: Literal["import", "update", "delete"],
+        filename: str,
+        record_type: str,
+        wait_time: str | int,
+    ) -> str:
         """
             Description: upload a csv through the sf cli using the following operations:
                          import, update, delete
@@ -199,7 +215,7 @@ class SF_CLI_Utility():
           job_id = response['data']['jobId']
         return job_id
 
-    def retrieve_job_results(self, org, job_id):
+    def retrieve_job_results(self, org: str, job_id: str) -> tuple[str, str]:
         """
             Description: Upload a job_id through the sf cli to retrieve the success and failure results of a batch job.
             Parameters:
@@ -241,9 +257,19 @@ class SF_CLI_Utility():
         # return both success and failed file as tuple
         return success_file, failed_file
 
-    def upload_large_dataset(self, df, org , dml, record_type, *, wait_time = 10,
-                            batch_size = 10, use_multithreading = False,
-                            max_workers = 5, cleanup_batches = False):
+    def upload_large_dataset(
+        self,
+        df: pd.DataFrame,
+        org: str,
+        dml: Literal["import", "update", "delete"],
+        record_type: str,
+        *,
+        wait_time: str | int = 10,
+        batch_size: int = 10,
+        use_multithreading: bool = False,
+        max_workers: int = 5,
+        cleanup_batches: bool = False,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """
         Description: Split a DataFrame into CSV batches, upload them to Salesforce via CLI
                      (sequentially or with ThreadPoolExecutor), retrieve job results, and
@@ -261,16 +287,16 @@ class SF_CLI_Utility():
         return
                      Dataframes             - tuple, aggregated (success_df, fallout_df)
         """
-        def _chunk_dataframe(dataframe, chunk_size):
+        def _chunk_dataframe(dataframe: pd.DataFrame, chunk_size: int) -> Iterator[pd.DataFrame]:
             for i in range(0, len(dataframe), chunk_size):
                 yield dataframe.iloc[i : i + chunk_size]
 
-        def _concat_csvs(files):
+        def _concat_csvs(files: list[str]) -> pd.DataFrame:
             if not files:
                 return pd.DataFrame()
             return pd.concat((pd.read_csv(file) for file in files), ignore_index=True)
 
-        def _collect_result_files(results):
+        def _collect_result_files(results: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
             success_files = []
             fallout_files = []
             for success_file, fallout_file in results:
@@ -363,12 +389,18 @@ class SF_CLI_Utility():
         return success_df, fallout_df
 
 class DuckDB_Utility():
-    def __init__(self):
+    def __init__(self) -> None:
         # default constructor
         # nothing here
         pass
 
-    def establish_mssql_duck_db_connection(self, server, database, trusted_connection, alias):
+    def establish_mssql_duck_db_connection(
+        self,
+        server: str,
+        database: str,
+        trusted_connection: str,
+        alias: str,
+    ) -> duckdb.DuckDBPyConnection:
         """
             Description: Establish connection between duckdb package and mssql database, this currently only uses a trusted connection.
                          TODO: Add username/password connection process.
@@ -392,7 +424,7 @@ class DuckDB_Utility():
         log.info(f"[returning duck db connection with alias: {alias}]")
         return connection
 
-    def query_records_from_db(self, connection, query):
+    def query_records_from_db(self, connection: duckdb.DuckDBPyConnection, query: str) -> pd.DataFrame:
         """
             Description: Query records from mssql connection and return a pandas dataframe.
                          Primarily used for SELECT statements
@@ -405,7 +437,7 @@ class DuckDB_Utility():
         log.info(f"[Executing query: {query}]")
         return connection.sql(query).df()
 
-    def execute_dml_query(self, connection, query):
+    def execute_dml_query(self, connection: duckdb.DuckDBPyConnection, query: str) -> None:
         """
             Description: perform SQL statment to INSERT, UDPATE, or DELETE records in MSSQL table
                          Use query_records_from_db for SELECT statements
@@ -419,7 +451,12 @@ class DuckDB_Utility():
         connection.execute(query)
         log.info(f"[Completed dml query]")
 
-    def register_dataframe(self, connection, df, df_name):
+    def register_dataframe(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        df: pd.DataFrame,
+        df_name: str,
+    ) -> None:
         """
             Description: Register a pandas dataframe in case duckdb cannot see it due to scope mismatch
             Parameters:
@@ -432,7 +469,13 @@ class DuckDB_Utility():
         log.info(f"[Registering dataframe: {df_name}]")
         connection.register(df_name, df)
 
-    def check_if_table_exists(self, connection, db, schema, table):
+    def check_if_table_exists(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        db: str,
+        schema: str,
+        table: str,
+    ) -> bool:
         """
             Description: query database to see if a table exists or not
             Parameters:
@@ -454,7 +497,13 @@ class DuckDB_Utility():
         ')
         """).fetchone()[0] > 0
 
-    def truncate_table_in_db(self, connection, db, schema, table):
+    def truncate_table_in_db(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        db: str,
+        schema: str,
+        table: str,
+    ) -> None:
         """
             Description: Execute query to truncate a table purging records
             Parameters:
@@ -471,7 +520,7 @@ class DuckDB_Utility():
         """)
         log.info(f"[Completed purging records from mssql table: {db}.{schema}.{table}]")
 
-    def confirm_continue(self, prompt="Do you want to continue? (y/n): "):
+    def confirm_continue(self, prompt: str = "Do you want to continue? (y/n): ") -> bool:
         """
             Description: Use to request permission to continue to next step in script.
                          Currently used when determining which reporting tables to purge.
