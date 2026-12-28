@@ -2,210 +2,113 @@
 Author: Timothy Kornish
 Created Date: December 21, 2026
 Description:
-             Step 1. set up connection to mssql.
-             Step 2. Query migrated accounts to update from sf org
-             Step 3. Join sf migrated accounts with mssql db accounts to pull in fields to update
-             Step 4. Add row that should fallout to test failure response
-             Step 5. Upload accounts to update to pre load reporting table
-             Step 6. Upload accounts to sf cli to perform update
-             Step 7. retrieve results from update using job_id.
-             Step 8. Upload both success and failure results to mssql db.
+    Step 1. Set up connection to MSSQL.
+    Step 2. Query migrated accounts to update from SF org.
+    Step 3. Join SF migrated accounts with MSSQL DB accounts to pull in fields to update.
+    Step 4. Add row that should fallout to test failure response.
+    Step 5. Upload accounts to update to pre-load reporting table.
+    Step 6. Upload accounts via SF CLI to perform update and retrieve results.
+    Step 7. Upload both success and failure results to MSSQL DB.
 """
-# pull in utility classes to use duckdb
-from duckdb_sf_cli_utilities import SF_CLI_Utility, DuckDB_Utility
-#convert results of duckdb query to pandas dataframe
-import pandas as pd
-# used to pull .env variables into script for login
-import os
-from dotenv import load_dotenv
-# used to track timings of steps in script
+
 import logging as log
+import os
+import sys
+
 import coloredlogs
+import pandas as pd
+from dotenv import load_dotenv
 
-# create instance of duckdb utility class
-duck_db = DuckDB_Utility()
-# create instance of sf cli utility class
-sf_cli = SF_CLI_Utility()
+from duckdb_sf_cli_utilities import DuckDB_Utility, SF_CLI_Utility
 
-# Loads variables from .env into the environment
 load_dotenv()
-# initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
 
-#-------------------------------------------------------------------------------
-# Step 1. set up connection to mssql.
-#-------------------------------------------------------------------------------
+duck_db = DuckDB_Utility()
+sf_cli = SF_CLI_Utility()
 
-# set up env variables as script variables
+# Step 1. Set up connection to MSSQL
 mssql_server = os.getenv("MSSQL_SERVER")
 mssql_database = os.getenv("MSSQL_RCA_DATABASE")
 mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
-mssql_schema = 'dbo'
+mssql_schema = "dbo"
 mssql_table = "SF_CPQ_STG_Accounts"
 mssql_alias = "mssql_db"
 
-# set up duck db connection to mssql
-connection = duck_db.establish_mssql_duck_db_connection(mssql_server, mssql_database, mssql_trusted_connection, mssql_alias)
+connection = duck_db.establish_mssql_duck_db_connection(
+    mssql_server, mssql_database, mssql_trusted_connection, mssql_alias
+)
 
-#-------------------------------------------------------------------------------
-# Step 2. Query migrated accounts from sf org to update
-#-------------------------------------------------------------------------------
-
-# set up query of migrated records to export into csv from salesforce
-query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Migrated_Record__c = true"
-# select to query records from
+# Step 2. Query migrated accounts from SF org to update
 org = "RCA-testing"
-# set up filename of where to store Ids for records to be deleted
-output_file = "./CSV/OUTPUTS/migrated_accounts_to_update.csv"
-# set result format to csv
-result_format = "csv"
+sf_query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Migrated_Record__c = true"
+migrated_accounts_file = "CSV/OUTPUTS/migrated_accounts_to_update.csv"
+sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{migrated_accounts_file}")
 
-# generate csv of accounts currently in salesforce
-sf_cli.query_salesforce_org(org, query, result_format, output_file = output_file)
-
-#-------------------------------------------------------------------------------
-# Step 3. Join sf migrated accounts with mssql db accounts to pull in fields to update
-#-------------------------------------------------------------------------------
-
-# query records from staging account table: SF_CPQ_STG_Accounts
-# load results into pandas dataframe
-log.info(f"[Query account records from database table: {mssql_alias}.{mssql_schema}.{mssql_table}]")
-query = f"""
-SELECT
-    sf_acc.Id,
-    mssql_acc.AnnualRevenue
-FROM {mssql_alias}.{mssql_schema}.{mssql_table} as mssql_acc
-INNER JOIN 'CSV/OUTPUTS/migrated_accounts_to_update.csv' AS sf_acc
-ON mssql_acc.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
+# Step 3. Join SF migrated accounts with MSSQL DB accounts to pull in fields to update
+log.info(f"[Query account records from database table: {duck_db.qualified_table(mssql_alias, mssql_schema, mssql_table)}]")
+update_query = f"""
+    SELECT
+        sf_acc.Id,
+        mssql_acc.AnnualRevenue
+    FROM {duck_db.qualified_table(mssql_alias, mssql_schema, mssql_table)} AS mssql_acc
+    INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_acc
+    ON mssql_acc.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
 """
-accounts_to_update_df = duck_db.query_records_from_db(connection, query)
+accounts_to_update_df = duck_db.query_records_from_db(connection, update_query)
 
-# check if there are any accounts to update:
 if accounts_to_update_df.empty:
     log.info(f"[No accounts to update found in sf org: {org}.]")
-    log.info(f"[Exiting script]")
-    sys.exit()
+    log.info("[Exiting script]")
+    sys.exit(0)
 
-#-------------------------------------------------------------------------------
 # Step 4. Add row that should fallout to test failure response
-#-------------------------------------------------------------------------------
-
-log.info(f"[Add row to accounts df that will fail insert for testing.]")
-# add another row that should fail on upload.
-failing_row = pd.DataFrame([{"Id" : "not a sf Id",
-                             "AnnualRevenue" : "asfd"}])
+log.info("[Add row to accounts df that will fail update for testing.]")
+failing_row = pd.DataFrame([{"Id": "not a sf Id", "AnnualRevenue": "asfd"}])
 accounts_to_update_df = pd.concat([accounts_to_update_df, failing_row], ignore_index=True)
-# register df so duckdb can see it
 duck_db.register_dataframe(connection, accounts_to_update_df, "accounts_to_update_df")
 
-#-------------------------------------------------------------------------------
-# Step 5. Upload accounts to update to pre load reporting table
-#-------------------------------------------------------------------------------
+# Step 5. Write CSV and upload pre-load reporting table
+duck_db.replace_table_from_csv(
+    connection=connection,
+    df=accounts_to_update_df,
+    csv_path="./CSV/INPUTS/upload_accounts_to_update.csv",
+    alias=mssql_alias,
+    schema=mssql_schema,
+    table_name="plr_1020_accounts_to_update",
+)
 
-# set up pre load report table for updating accounts
-pre_load_report_update_table_name = "plr_1020_accounts_to_update"
+# Step 6. Upload accounts via SF CLI to perform update and retrieve results
+success_df, fallout_df = sf_cli.upload_large_dataset(
+    df=accounts_to_update_df,
+    org=org,
+    dml="update",
+    record_type="Account",
+    wait_time="10",
+    batch_size=10,
+    use_multithreading=True,
+    cleanup_batches=True,
+)
 
-query = f"""
-    CREATE OR REPLACE TABLE {mssql_alias}.{mssql_schema}.{pre_load_report_update_table_name} AS
-    SELECT * FROM accounts_to_update_df;
-"""
-duck_db.execute_dml_query(connection, query)
-
-#-------------------------------------------------------------------------------
-# Step 6. Upload accounts to sf cli to perform update
-#-------------------------------------------------------------------------------
-
-# set up csv filename to be uploaded to salesforce
-csv_file_name = "./CSV/INPUTS/upload_accounts_to_update.csv"
-# load dataframe into CSV
-log.info(f"[Output csv file of account with joined fields for update: {csv_file_name}]")
-# remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
-accounts_to_update_df.to_csv(csv_file_name, index = False)
-
-#-------------------------------------------------------------------------------
-# Step 7. use sf cli to update account data in sf org and retrieve results.
-#-------------------------------------------------------------------------------
-
-# set sf org to query accounts from
-org = "RCA-testing"
-# set dml operation to "import", not "insert"
-dml = "update"
-# set record type
-record_type = "Account"
-# set wait period
-wait_time = "10"
-# batch size set to 7
-batch_size = 10
-# upload dataset to batch function
-success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_update_df,
-                                                     org = org,
-                                                     dml = dml,
-                                                     record_type = record_type,
-                                                     wait_time = wait_time,
-                                                     batch_size = batch_size,
-                                                     use_multithreading = True,
-                                                     cleanup_batches = True)
-#-------------------------------------------------------------------------------
-# Step 8. Upload results to mssql tables
-#-------------------------------------------------------------------------------
-
-# register success and fallout dataframes with duckdb
+# Step 7. Register & upload results to MSSQL tables
 duck_db.register_dataframe(connection, success_df, "success_df")
 duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 
-# set up new filenames for success and fallout csv
-new_success_filename = "./CSV/RESULTS/update_migrated_account_success.csv"
-new_fallout_filename = "./CSV/RESULTS/update_migrated_account_fallout.csv"
-
-
-if not success_df.empty:
-    success_df.to_csv(new_success_filename, index = False)
-    # get success csv file path
-    csv_path = "CSV/RESULTS/update_migrated_account_success.csv"
-    # set new table name to upload success report to
-    result_update_success_table_name = "rus_1020_updated_accounts"
-    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_success_table_name)
-    if table_exists:
-        query = f"""
-            INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_success_table_name}
-            SELECT src.*
-            FROM read_csv('{csv_path}', auto_detect=True) AS src
-            WHERE NOT EXISTS (
-                SELECT 1
-                FROM {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS tgt
-                WHERE tgt.sf__Id = src.sf__Id
-            );
-        """
-        duck_db.execute_dml_query(connection, query)
-    if not table_exists:
-        query = f"""
-            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS
-            SELECT * FROM read_csv('{csv_path}');
-        """
-        duck_db.execute_dml_query(connection, query)
-
-if not fallout_df.empty:
-    fallout_df.to_csv(new_fallout_filename, index = False)
-    # get success csv file path
-    csv_path = "CSV/RESULTS/update_migrated_account_fallout.csv"
-    # set new table name to upload fallout report to
-    result_update_fallout_table_name = "ruf_1020_updated_accounts"
-    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_fallout_table_name)
-    if table_exists:
-        query = f"""
-            INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name}
-            SELECT src.*
-            FROM read_csv('{csv_path}', auto_detect=True) AS src
-            WHERE NOT EXISTS (
-                SELECT 1
-                FROM {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS tgt
-                WHERE tgt.sf__Id = src.sf__Id
-            );
-        """
-        duck_db.execute_dml_query(connection, query)
-    if not table_exists:
-        query = f"""
-            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS
-            SELECT * FROM read_csv('{csv_path}');
-        """
-        duck_db.execute_dml_query(connection, query)
+duck_db.write_and_sync_result(
+    connection=connection,
+    df=success_df,
+    csv_path="CSV/RESULTS/update_migrated_account_success.csv",
+    alias=mssql_alias,
+    schema=mssql_schema,
+    table_name="rus_1020_updated_accounts",
+    key_columns=["sf__Id"],
+)
+duck_db.write_and_sync_result(
+    connection=connection,
+    df=fallout_df,
+    csv_path="CSV/RESULTS/update_migrated_account_fallout.csv",
+    alias=mssql_alias,
+    schema=mssql_schema,
+    table_name="ruf_1020_updated_accounts",
+    key_columns=["sf__Id"],
+)
