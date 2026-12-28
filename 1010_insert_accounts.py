@@ -2,308 +2,281 @@
 Author: Timothy Kornish
 Created Date: December 18, 2026
 Description:
-             Step 1. Set up connection to mssql.
-             Step 2. Query records from staging table with duckdb
-                     and load results into pandas dataframe.
-             Step 3. Add row that should fallout to test failure response
-             Step 4. Query accounts in saleforce
-             Step 5. Find already loaded accounts, upload report to mssql
-             Step 6. Find delta net new accounts
-             Step 7. Process results from df to CSV and upload to mssql table
-             Step 8. use sf cli to upload account data into sf org and retrieve results.
-             Step 9. Upload results to mssql tables
+    Step 1. Set up connection to mssql.
+    Step 2. Query records from staging table with duckdb and load into polars df.
+    Step 3. Add row that should fallout to test failure response.
+    Step 4. Query accounts in salesforce.
+    Step 5. Find already loaded accounts, upload report to mssql.
+    Step 6. Find delta net new accounts.
+    Step 7. Process results from df to CSV and upload to mssql table.
+    Step 8. Use sf cli to upload account data into sf org and retrieve results.
+    Step 9. Upload results to mssql tables.
 """
-# pull in utility classes to use duckdb
-from duckdb_sf_cli_utilities import SF_CLI_Utility, DuckDB_Utility
-#convert results of duckdb query to pandas dataframe
-import pandas as pd
-# used to pull .env variables into script for login
-import os
-from dotenv import load_dotenv
-# used to track timings of steps in script
+
 import logging as log
+import os
+import sys
+
 import coloredlogs
+import polars as pl
+from dotenv import load_dotenv
 
-# create instance of duckdb utility class
-duck_db = DuckDB_Utility()
-# create instance of sf cli utility class
-sf_cli = SF_CLI_Utility()
-
-# Loads variables from .env into the environment
-load_dotenv()
-# initialize the console logging to aid in time estimate of execution scripts
-coloredlogs.install()
-
-#-------------------------------------------------------------------------------
-# Step 1. set up connection to mssql.
-#-------------------------------------------------------------------------------
-
-# set up env variables as script variables
-mssql_server = os.getenv("MSSQL_SERVER")
-mssql_database = os.getenv("MSSQL_RCA_DATABASE")
-mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
-mssql_schema = 'dbo'
-mssql_table = "SF_CPQ_STG_Accounts"
-mssql_alias = "mssql_db"
-
-# set up duck db connection to mssql
-connection = duck_db.establish_mssql_duck_db_connection(mssql_server, mssql_database, mssql_trusted_connection, mssql_alias)
-
-#-------------------------------------------------------------------------------
-# Step 2. query records from staging table with duckdb
-#         and load results into pandas dataframe.
-#-------------------------------------------------------------------------------
-
-# set up accounts query against mssql
-accounts_query = f"""
-SELECT
-    Name,
-    Account_Number_External_ID__c,
-    CASE
-        WHEN Migrated_Record__c IN ('1', 'true', 'TRUE') THEN TRUE
-        WHEN Migrated_Record__c IN ('0', 'false', 'FALSE') THEN FALSE
-        ELSE NULL
-    END AS Migrated_Record__c
-FROM {mssql_alias}.{mssql_schema}.{mssql_table}
-ORDER BY Account_Number_External_ID__c
-LIMIT 50;
-"""
-
-# query records from
-accounts_df = duck_db.query_records_from_db(connection, accounts_query)
-
-# check if there are accounts to insert, if blank exit script
-if accounts_df.empty:
-    log.info(f"[No accounts to insert found in: {mssql_database}.{mssql_table}]")
-    log.info(f"[Exiting script]")
-    sys.exit()
-
-#-------------------------------------------------------------------------------
-# Step 3. Add row that should fallout to test failure response
-#-------------------------------------------------------------------------------
-
-log.info(f"[Add row to accounts df that will fail insert for testing.]")
-# add another row that should fail on upload.
-failing_row = pd.DataFrame([{"Name" : "failing row account",
-                             "Account_Number_External_ID__c" : "1",
-                             "Migrated_Record__c" : "asdf"}])
-
-accounts_df = pd.concat([accounts_df, failing_row], ignore_index=True)
-# register df with duck db
-duck_db.register_dataframe(connection, accounts_df, "accounts_df")
+from duckdb_sf_cli_utilities import DuckDB_Utility, SF_CLI_Utility
 
 
-#-------------------------------------------------------------------------------
-# Step 4. query accounts in saleforce
-#-------------------------------------------------------------------------------
+def qualified_table(alias: str, schema: str, table: str) -> str:
+    return f"{alias}.{schema}.{table}"
 
-# set sf org to query accounts from
-org = "RCA-testing"
-# set query of accounts with field to perform join on
-query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Account_Number_External_ID__c != null"
-# set output file for accounts currently in salesforce org
-accounts_output_file = "./CSV/OUTPUTS/accounts_in_salesforce.csv"
-# set result format to csv
-result_format = "csv"
 
-# generate csv of accounts currently in salesforce
-sf_cli.query_salesforce_org(org, query, result_format, output_file = accounts_output_file)
+def to_polars_df(data) -> pl.DataFrame:
+    """Normalize DuckDB/SF utility outputs into a Polars DataFrame."""
+    if isinstance(data, pl.DataFrame):
+        return data
+    if data is None:
+        return pl.DataFrame()
+    if hasattr(data, "to_arrow"):
+        return pl.from_arrow(data.to_arrow())
+    return pl.from_pandas(data)
 
-#-------------------------------------------------------------------------------
-# Step 5. find already loaded accounts, upload report to mssql
-#-------------------------------------------------------------------------------
 
-# loaded accounts csv
-loaded_accounts_file = "CSV/OUTPUTS/accounts_in_salesforce.csv"
-# accounts in salesforce file path
-loaded_accounts_file_path = f"./{loaded_accounts_file}"
+def sync_csv_to_mssql(
+    duck_db: DuckDB_Utility,
+    connection,
+    csv_path: str,
+    alias: str,
+    schema: str,
+    table_name: str,
+    key_column: str = "Account_Number_External_ID__c",
+    truncate_if_empty: bool = False,
+    is_empty: bool = False,
+) -> None:
+    """Create a table from CSV if missing, or insert net-new rows by key."""
+    target = qualified_table(alias, schema, table_name)
+    table_exists = duck_db.check_if_table_exists(connection, alias, schema, table_name)
 
-log.info(f"[Check any records with external id already exist sf org: {org}]")
-# check if csv size longer than 2 for the line break
-# this means a blank csv file
-if not os.path.getsize(loaded_accounts_file_path) > 2:
-    # create empty data frame to represent empty csv
-    accounts_already_loaded_df = pd.DataFrame()
-# the csv file is not empty
-if os.path.getsize(loaded_accounts_file_path) > 2:
-    # create query:
-    loaded_accounts_query = f"""
-    SELECT
-        sf_acc.*
-    FROM accounts_df
-    INNER JOIN '{loaded_accounts_file}' AS sf_acc
-    ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
-    """
-    # load accounts that are already in salesforce into a dataframe
-    accounts_already_loaded_df = duck_db.query_records_from_db(connection, loaded_accounts_query)
+    if is_empty:
+        if table_exists and truncate_if_empty:
+            duck_db.truncate_table_in_db(connection, alias, schema, table_name)
+        else:
+            log.info(f"[No accounts to load to: {table_name}]")
+        return
 
-# set report table name for accounts already loaded
-pre_load_report_table_name = "plr_1010_accounts_already_loaded"
-
-table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, pre_load_report_table_name)
-
-# check if reporting table exists, then upload records already in SF if there are any.
-if table_exists:
-    # truncate table if df is empty, purge previous run results
-    if accounts_already_loaded_df.empty:
-        duck_db.truncate_table_in_db(connection, mssql_alias, mssql_schema, pre_load_report_table_name)
-    # if accounts are already loaded, add to reporting table
-    if not accounts_already_loaded_df.empty:
-        # insert delta net new records into table
+    if table_exists:
         query = f"""
-        INSERT INTO {mssql_alias}.{mssql_schema}.{pre_load_report_table_name}
-        SELECT src.*
-        FROM read_csv('{loaded_accounts_file}', auto_detect=True) AS src
-        WHERE NOT EXISTS (
-            SELECT 1
-            FROM {mssql_alias}.{mssql_schema}.{pre_load_report_table_name} AS tgt
-            WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
-        );
+            INSERT INTO {target}
+            SELECT src.*
+            FROM read_csv('{csv_path}', auto_detect=True) AS src
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM {target} AS tgt
+                WHERE tgt.{key_column} = src.{key_column}
+            );
         """
-        duck_db.execute_dml_query(connection, query)
-if not table_exists:
-    if accounts_already_loaded_df.empty:
-        # do nothing, table doesn't exist and no records to upload
-        log.info(f"[No accounts to load to: {pre_load_report_table_name}]")
-    if not accounts_already_loaded_df.empty:
-        # no table exists, but records to upload, create new table
+    else:
         query = f"""
-            CREATE TABLE {mssql_alias}.{mssql_schema}.{pre_load_report_table_name} AS
-            SELECT * FROM read_csv('{loaded_accounts_file}');
+            CREATE TABLE {target} AS
+            SELECT * FROM read_csv('{csv_path}', auto_detect=True);
         """
-        duck_db.execute_dml_query(connection, query)
 
-#-------------------------------------------------------------------------------
-# Step 6. Find delta net new accounts
-#-------------------------------------------------------------------------------
+    duck_db.execute_dml_query(connection, query)
 
-# find delta of new accounts to upload into salesforce
-log.info(f"[Isolate delta of new Accounts to be inserted]")
-if accounts_already_loaded_df.empty:
-    # load all records in accounts_df
-    accounts_to_insert_df = accounts_df
-if not accounts_already_loaded_df.empty:
+
+def replace_table_from_csv(
+    duck_db: DuckDB_Utility,
+    connection,
+    df: pl.DataFrame,
+    csv_path: str,
+    alias: str,
+    schema: str,
+    table_name: str,
+) -> None:
+    """Write DataFrame to CSV and replace/truncate the target table."""
+    log.info(f"[Output query results to : {csv_path}]")
+    df.write_csv(csv_path)
+
+    if df.is_empty():
+        duck_db.truncate_table_in_db(connection, alias, schema, table_name)
+        return
+
+    target = qualified_table(alias, schema, table_name)
     query = f"""
-    SELECT
-        accounts_df.*
-    FROM accounts_df
-    ANTI JOIN read_csv('{loaded_accounts_file}', auto_detect=True) AS sf_acc
-    ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
-    """
-    accounts_to_insert_df = duck_db.query_records_from_db(connection, query)
-
-#-------------------------------------------------------------------------------
-# Step 7. process results from df to CSV and upload to mssql table
-#-------------------------------------------------------------------------------
-
-pre_load_report_table_name = "plr_1010_accounts_to_insert"
-
-# set up csv filename to be uploaded to salesforce
-csv_file_name = "./CSV/INPUTS/accounts_to_insert.csv"
-# load dataframe into CSV
-log.info(f"[Output query results to : {csv_file_name}]")
-# remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
-accounts_to_insert_df.to_csv(csv_file_name, index = False)
-
-# truncate table if df is empty, purge previous run results
-if accounts_to_insert_df.empty:
-    duck_db.truncate_table_in_db(connection, mssql_alias, mssql_schema, pre_load_report_table_name)
-# if there are accounts to insert, upload to reporting table before inserting into sf
-if not accounts_to_insert_df.empty:
-    query = f"""
-        CREATE OR REPLACE TABLE {mssql_alias}.{mssql_schema}.{pre_load_report_table_name} AS
-        SELECT * FROM read_csv('{csv_file_name}');
+        CREATE OR REPLACE TABLE {target} AS
+        SELECT * FROM read_csv('{csv_path}', auto_detect=True);
     """
     duck_db.execute_dml_query(connection, query)
 
-#-------------------------------------------------------------------------------
-# Step 8. use sf cli to upload account data into sf org and retrieve results.
-#-------------------------------------------------------------------------------
 
-# set sf org to query accounts from
-org = "RCA-testing"
-# set dml operation to "import", not "insert"
-dml = "import"
-# set record type
-record_type = "Account"
-# set wait period
-wait_time = "10"
-# batch size set to 7
-batch_size = 10
-# upload dataset to batch function
-success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_insert_df,
-                                                     org = org,
-                                                     dml = dml,
-                                                     record_type = record_type,
-                                                     wait_time = wait_time,
-                                                     batch_size = batch_size,
-                                                     use_multithreading = True,
-                                                     cleanup_batches = True)
+def write_and_sync_result(
+    duck_db: DuckDB_Utility,
+    connection,
+    df: pl.DataFrame,
+    csv_path: str,
+    alias: str,
+    schema: str,
+    table_name: str,
+    key_column: str = "Account_Number_External_ID__c",
+) -> None:
+    """Export non-empty result DataFrame to CSV and sync it into MSSQL."""
+    if df.is_empty():
+        return
 
-#-------------------------------------------------------------------------------
-# Step 9. Upload results to mssql tables
-#-------------------------------------------------------------------------------
+    df.write_csv(csv_path)
+    sync_csv_to_mssql(
+        duck_db=duck_db,
+        connection=connection,
+        csv_path=csv_path,
+        alias=alias,
+        schema=schema,
+        table_name=table_name,
+        key_column=key_column,
+        truncate_if_empty=False,
+        is_empty=False,
+    )
 
-# register success and fallout dataframes with duckdb
-duck_db.register_dataframe(connection, success_df, "success_df")
-duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 
-# set up new filenames for success and fallout csv
-new_success_filename = "./CSV/RESULTS/insert_migrated_account_success.csv"
-new_fallout_filename = "./CSV/RESULTS/insert_migrated_account_fallout.csv"
+def main() -> None:
+    load_dotenv()
+    coloredlogs.install()
 
-result_insert_success_table_name = "rus_inserted_accounts"
-result_insert_fallout_table_name = "ruf_inserted_accounts"
+    duck_db = DuckDB_Utility()
+    sf_cli = SF_CLI_Utility()
 
-if not success_df.empty:
-    success_df.to_csv(new_success_filename, index = False)
-    # get success csv file path
-    csv_path = "CSV/RESULTS/insert_migrated_account_success.csv"
-    # set new table name to upload success report to
-    result_insert_success_table_name = "rus_1010_inserted_accounts"
-    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_success_table_name)
-    if table_exists:
-        query = f"""
-            INSERT INTO {mssql_alias}.{mssql_schema}.{result_insert_success_table_name}
-            SELECT src.*
-            FROM read_csv('{csv_path}', auto_detect=True) AS src
-            WHERE NOT EXISTS (
-                SELECT 1
-                FROM {mssql_alias}.{mssql_schema}.{result_insert_success_table_name} AS tgt
-                WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
-            );
+    # Step 1. Set up connection to MSSQL
+    mssql_server = os.getenv("MSSQL_SERVER")
+    mssql_database = os.getenv("MSSQL_RCA_DATABASE")
+    mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
+    mssql_schema = "dbo"
+    mssql_table = "SF_CPQ_STG_Accounts"
+    mssql_alias = "mssql_db"
+
+    connection = duck_db.establish_mssql_duck_db_connection(
+        mssql_server, mssql_database, mssql_trusted_connection, mssql_alias
+    )
+
+    # Step 2. Query staging table via DuckDB
+    accounts_query = f"""
+        SELECT
+            Name,
+            Account_Number_External_ID__c,
+            CASE
+                WHEN Migrated_Record__c IN ('1', 'true', 'TRUE') THEN TRUE
+                WHEN Migrated_Record__c IN ('0', 'false', 'FALSE') THEN FALSE
+                ELSE NULL
+            END AS Migrated_Record__c
+        FROM {qualified_table(mssql_alias, mssql_schema, mssql_table)}
+        ORDER BY Account_Number_External_ID__c
+        LIMIT 50;
+    """
+    accounts_df = to_polars_df(duck_db.query_records_from_db(connection, accounts_query))
+
+    if accounts_df.is_empty():
+        log.info(f"[No accounts to insert found in: {mssql_database}.{mssql_table}]")
+        log.info("[Exiting script]")
+        sys.exit(0)
+
+    # Step 3. Add failing test row
+    log.info("[Add row to accounts df that will fail insert for testing.]")
+    failing_row = pl.DataFrame(
+        [{"Name": "failing row account", "Account_Number_External_ID__c": "1", "Migrated_Record__c": "asdf"}]
+    )
+    accounts_df = pl.concat([accounts_df, failing_row], how="diagonal_relaxed")
+    duck_db.register_dataframe(connection, accounts_df, "accounts_df")
+
+    # Step 4. Query accounts in Salesforce
+    org = "RCA-testing"
+    sf_query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Account_Number_External_ID__c != null"
+    loaded_accounts_file = "CSV/OUTPUTS/accounts_in_salesforce.csv"
+    sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{loaded_accounts_file}")
+
+    # Step 5. Find already-loaded accounts & sync report to MSSQL
+    log.info(f"[Check any records with external id already exist sf org: {org}]")
+    has_loaded_records = os.path.exists(loaded_accounts_file) and os.path.getsize(loaded_accounts_file) > 2
+
+    if has_loaded_records:
+        loaded_accounts_query = f"""
+            SELECT sf_acc.*
+            FROM accounts_df
+            INNER JOIN '{loaded_accounts_file}' AS sf_acc
+            ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
         """
-        duck_db.execute_dml_query(connection, query)
-    if not table_exists:
-        query = f"""
-            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_insert_success_table_name} AS
-            SELECT * FROM read_csv('{csv_path}');
-        """
-        duck_db.execute_dml_query(connection, query)
+        accounts_already_loaded_df = to_polars_df(
+            duck_db.query_records_from_db(connection, loaded_accounts_query)
+        )
+    else:
+        accounts_already_loaded_df = pl.DataFrame()
 
-# check the file is not empty
-if not fallout_df.empty:
-    fallout_df.to_csv(new_fallout_filename, index = False)
-    # get success csv file path
-    csv_path = "CSV/RESULTS/insert_migrated_account_fallout.csv"
-    # set new table name to upload fallout report to
-    result_insert_fallout_table_name = "ruf_1010_inserted_accounts"
-    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_insert_fallout_table_name)
-    if table_exists:
-        query = f"""
-            INSERT INTO {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name}
-            SELECT src.*
-            FROM read_csv('{csv_path}', auto_detect=True) AS src
-            WHERE NOT EXISTS (
-                SELECT 1
-                FROM {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name} AS tgt
-                WHERE tgt.Account_Number_External_ID__c = src.Account_Number_External_ID__c
-            );
+    sync_csv_to_mssql(
+        duck_db=duck_db,
+        connection=connection,
+        csv_path=loaded_accounts_file,
+        alias=mssql_alias,
+        schema=mssql_schema,
+        table_name="plr_1010_accounts_already_loaded",
+        truncate_if_empty=True,
+        is_empty=accounts_already_loaded_df.is_empty(),
+    )
+
+    # Step 6. Find delta net-new accounts
+    log.info("[Isolate delta of new Accounts to be inserted]")
+    if accounts_already_loaded_df.is_empty():
+        accounts_to_insert_df = accounts_df
+    else:
+        delta_query = f"""
+            SELECT accounts_df.*
+            FROM accounts_df
+            ANTI JOIN read_csv('{loaded_accounts_file}', auto_detect=True) AS sf_acc
+            ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
         """
-        duck_db.execute_dml_query(connection, query)
-    if not table_exists:
-        query = f"""
-            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_insert_fallout_table_name} AS
-            SELECT * FROM read_csv('{csv_path}');
-        """
-        duck_db.execute_dml_query(connection, query)
+        accounts_to_insert_df = to_polars_df(duck_db.query_records_from_db(connection, delta_query))
+
+    # Step 7. Write delta CSV and upload pre-load table
+    replace_table_from_csv(
+        duck_db=duck_db,
+        connection=connection,
+        df=accounts_to_insert_df,
+        csv_path="./CSV/INPUTS/accounts_to_insert.csv",
+        alias=mssql_alias,
+        schema=mssql_schema,
+        table_name="plr_1010_accounts_to_insert",
+    )
+
+    # Step 8. Upload accounts via SF CLI
+    raw_success_df, raw_fallout_df = sf_cli.upload_large_dataset(
+        df=accounts_to_insert_df,
+        org=org,
+        dml="import",
+        record_type="Account",
+        wait_time="10",
+        batch_size=10,
+        use_multithreading=True,
+        cleanup_batches=True,
+    )
+    success_df = to_polars_df(raw_success_df)
+    fallout_df = to_polars_df(raw_fallout_df)
+
+    # Step 9. Register & upload results to MSSQL
+    duck_db.register_dataframe(connection, success_df, "success_df")
+    duck_db.register_dataframe(connection, fallout_df, "fallout_df")
+
+    write_and_sync_result(
+        duck_db=duck_db,
+        connection=connection,
+        df=success_df,
+        csv_path="CSV/RESULTS/insert_migrated_account_success.csv",
+        alias=mssql_alias,
+        schema=mssql_schema,
+        table_name="rus_1010_inserted_accounts",
+    )
+    write_and_sync_result(
+        duck_db=duck_db,
+        connection=connection,
+        df=fallout_df,
+        csv_path="CSV/RESULTS/insert_migrated_account_fallout.csv",
+        alias=mssql_alias,
+        schema=mssql_schema,
+        table_name="ruf_1010_inserted_accounts",
+    )
+
+
+if __name__ == "__main__":
+    main()

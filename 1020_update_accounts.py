@@ -13,10 +13,11 @@ Description:
 """
 # pull in utility classes to use duckdb
 from duckdb_sf_cli_utilities import SF_CLI_Utility, DuckDB_Utility
-#convert results of duckdb query to pandas dataframe
-import pandas as pd
+# use polars instead of pandas for dataframe manipulation
+import polars as pl
 # used to pull .env variables into script for login
 import os
+import sys
 from dotenv import load_dotenv
 # used to track timings of steps in script
 import logging as log
@@ -40,12 +41,14 @@ coloredlogs.install()
 mssql_server = os.getenv("MSSQL_SERVER")
 mssql_database = os.getenv("MSSQL_RCA_DATABASE")
 mssql_trusted_connection = os.getenv("MSSQL_TRUSTED_CONNECTION")
-mssql_schema = 'dbo'
+mssql_schema = "dbo"
 mssql_table = "SF_CPQ_STG_Accounts"
 mssql_alias = "mssql_db"
 
 # set up duck db connection to mssql
-connection = duck_db.establish_mssql_duck_db_connection(mssql_server, mssql_database, mssql_trusted_connection, mssql_alias)
+connection = duck_db.establish_mssql_duck_db_connection(
+    mssql_server, mssql_database, mssql_trusted_connection, mssql_alias
+)
 
 #-------------------------------------------------------------------------------
 # Step 2. Query migrated accounts from sf org to update
@@ -61,14 +64,14 @@ output_file = "./CSV/OUTPUTS/migrated_accounts_to_update.csv"
 result_format = "csv"
 
 # generate csv of accounts currently in salesforce
-sf_cli.query_salesforce_org(org, query, result_format, output_file = output_file)
+sf_cli.query_salesforce_org(org, query, result_format, output_file=output_file)
 
 #-------------------------------------------------------------------------------
 # Step 3. Join sf migrated accounts with mssql db accounts to pull in fields to update
 #-------------------------------------------------------------------------------
 
 # query records from staging account table: SF_CPQ_STG_Accounts
-# load results into pandas dataframe
+# load results into polars dataframe
 log.info(f"[Query account records from database table: {mssql_alias}.{mssql_schema}.{mssql_table}]")
 query = f"""
 SELECT
@@ -78,24 +81,26 @@ FROM {mssql_alias}.{mssql_schema}.{mssql_table} as mssql_acc
 INNER JOIN 'CSV/OUTPUTS/migrated_accounts_to_update.csv' AS sf_acc
 ON mssql_acc.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
 """
-accounts_to_update_df = duck_db.query_records_from_db(connection, query)
+raw_accounts = duck_db.query_records_from_db(connection, query)
+accounts_to_update_df = pl.from_arrow(raw_accounts.to_arrow()) if hasattr(raw_accounts, "to_arrow") else pl.from_pandas(raw_accounts)
 
 # check if there are any accounts to update:
-if accounts_to_update_df.empty:
+if accounts_to_update_df.is_empty():
     log.info(f"[No accounts to update found in sf org: {org}.]")
-    log.info(f"[Exiting script]")
+    log.info("[Exiting script]")
     sys.exit()
 
 #-------------------------------------------------------------------------------
 # Step 4. Add row that should fallout to test failure response
 #-------------------------------------------------------------------------------
 
-log.info(f"[Add row to accounts df that will fail insert for testing.]")
-# add another row that should fail on upload.
-failing_row = pd.DataFrame([{"Id" : "not a sf Id",
-                             "AnnualRevenue" : "asfd"}])
-accounts_to_update_df = pd.concat([accounts_to_update_df, failing_row], ignore_index=True)
-# register df so duckdb can see it
+log.info("[Add row to accounts df that will fail insert for testing.]")
+failing_row = pl.DataFrame([{"Id": "not a sf Id", "AnnualRevenue": "asfd"}])
+accounts_to_update_df = pl.concat(
+    [accounts_to_update_df, failing_row],
+    how="diagonal_relaxed",
+)
+# register df so duckdb can see it (use .to_arrow() if utility expects Arrow/pandas)
 duck_db.register_dataframe(connection, accounts_to_update_df, "accounts_to_update_df")
 
 #-------------------------------------------------------------------------------
@@ -117,10 +122,9 @@ duck_db.execute_dml_query(connection, query)
 
 # set up csv filename to be uploaded to salesforce
 csv_file_name = "./CSV/INPUTS/upload_accounts_to_update.csv"
-# load dataframe into CSV
+# load dataframe into CSV (polars omits row indices by default)
 log.info(f"[Output csv file of account with joined fields for update: {csv_file_name}]")
-# remove index column from csv, otherwise will throw an error when attempting to upload to salesforce
-accounts_to_update_df.to_csv(csv_file_name, index = False)
+accounts_to_update_df.write_csv(csv_file_name)
 
 #-------------------------------------------------------------------------------
 # Step 7. use sf cli to update account data in sf org and retrieve results.
@@ -134,17 +138,23 @@ dml = "update"
 record_type = "Account"
 # set wait period
 wait_time = "10"
-# batch size set to 7
+# batch size set to 10
 batch_size = 10
 # upload dataset to batch function
-success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_update_df,
-                                                     org = org,
-                                                     dml = dml,
-                                                     record_type = record_type,
-                                                     wait_time = wait_time,
-                                                     batch_size = batch_size,
-                                                     use_multithreading = True,
-                                                     cleanup_batches = True)
+success_raw, fallout_raw = sf_cli.upload_large_dataset(
+    df=accounts_to_update_df,
+    org=org,
+    dml=dml,
+    record_type=record_type,
+    wait_time=wait_time,
+    batch_size=batch_size,
+    use_multithreading=True,
+    cleanup_batches=True,
+)
+
+success_df = pl.from_pandas(success_raw) if not isinstance(success_raw, pl.DataFrame) else success_raw
+fallout_df = pl.from_pandas(fallout_raw) if not isinstance(fallout_raw, pl.DataFrame) else fallout_raw
+
 #-------------------------------------------------------------------------------
 # Step 8. Upload results to mssql tables
 #-------------------------------------------------------------------------------
@@ -158,54 +168,37 @@ new_success_filename = "./CSV/RESULTS/update_migrated_account_success.csv"
 new_fallout_filename = "./CSV/RESULTS/update_migrated_account_fallout.csv"
 
 
-if not success_df.empty:
-    success_df.to_csv(new_success_filename, index = False)
-    # get success csv file path
-    csv_path = "CSV/RESULTS/update_migrated_account_success.csv"
-    # set new table name to upload success report to
-    result_update_success_table_name = "rus_1020_updated_accounts"
-    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_success_table_name)
+def persist_results(df: pl.DataFrame, csv_path: str, table_name: str) -> None:
+    if df.is_empty():
+        return
+    df.write_csv(csv_path)
+    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, table_name)
     if table_exists:
-        query = f"""
-            INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_success_table_name}
+        sql = f"""
+            INSERT INTO {mssql_alias}.{mssql_schema}.{table_name}
             SELECT src.*
             FROM read_csv('{csv_path}', auto_detect=True) AS src
             WHERE NOT EXISTS (
                 SELECT 1
-                FROM {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS tgt
+                FROM {mssql_alias}.{mssql_schema}.{table_name} AS tgt
                 WHERE tgt.sf__Id = src.sf__Id
             );
         """
-        duck_db.execute_dml_query(connection, query)
-    if not table_exists:
-        query = f"""
-            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_success_table_name} AS
+    else:
+        sql = f"""
+            CREATE TABLE {mssql_alias}.{mssql_schema}.{table_name} AS
             SELECT * FROM read_csv('{csv_path}');
         """
-        duck_db.execute_dml_query(connection, query)
+    duck_db.execute_dml_query(connection, sql)
 
-if not fallout_df.empty:
-    fallout_df.to_csv(new_fallout_filename, index = False)
-    # get success csv file path
-    csv_path = "CSV/RESULTS/update_migrated_account_fallout.csv"
-    # set new table name to upload fallout report to
-    result_update_fallout_table_name = "ruf_1020_updated_accounts"
-    table_exists = duck_db.check_if_table_exists(connection, mssql_alias, mssql_schema, result_update_fallout_table_name)
-    if table_exists:
-        query = f"""
-            INSERT INTO {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name}
-            SELECT src.*
-            FROM read_csv('{csv_path}', auto_detect=True) AS src
-            WHERE NOT EXISTS (
-                SELECT 1
-                FROM {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS tgt
-                WHERE tgt.sf__Id = src.sf__Id
-            );
-        """
-        duck_db.execute_dml_query(connection, query)
-    if not table_exists:
-        query = f"""
-            CREATE TABLE {mssql_alias}.{mssql_schema}.{result_update_fallout_table_name} AS
-            SELECT * FROM read_csv('{csv_path}');
-        """
-        duck_db.execute_dml_query(connection, query)
+
+persist_results(
+    success_df,
+    new_success_filename,
+    "rus_1020_updated_accounts",
+)
+persist_results(
+    fallout_df,
+    new_fallout_filename,
+    "ruf_1020_updated_accounts",
+)

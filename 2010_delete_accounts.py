@@ -13,10 +13,11 @@ Description:
 
 # pull in utility classes to use duckdb
 from duckdb_sf_cli_utilities import SF_CLI_Utility, DuckDB_Utility
-#convert results of duckdb query to pandas dataframe
-import pandas as pd
+# convert results of duckdb query to polars dataframe
+import polars as pl
 # used to pull .env variables into script for login
 import os
+import sys
 from dotenv import load_dotenv
 # used to track timings of steps in script
 import logging as log
@@ -63,26 +64,30 @@ result_format = "csv"
 sf_cli.query_salesforce_org(org, query, result_format, output_file = output_file)
 
 # read output from query into df
-accounts_to_delete_df = pd.read_csv(output_file)
+accounts_to_delete_df = pl.read_csv(output_file)
 
 # if accounts to delete is empty exit script, nothing to delete
-if accounts_to_delete_df.empty:
-    log.info(f"[no accounts to delete found, exist script]")
+if accounts_to_delete_df.is_empty():
+    log.info("[no accounts to delete found, exit script]")
     sys.exit()
 
 #-------------------------------------------------------------------------------
 # Step 3. Add row that should fallout to test failure response
 #-------------------------------------------------------------------------------
 
-log.info(f"[Add row to accounts df that will fail insert for testing.]")
+log.info("[Add row to accounts df that will fail insert for testing.]")
 # add another row that should fail on upload.
-failing_row = pd.DataFrame([{"Id" : "failing account Id",
-                             "Account_Number_External_ID__c" : "asdf"}])
+failing_row = pl.DataFrame([{
+    "Id": "failing account Id",
+    "Account_Number_External_ID__c": "asdf",
+}])
 
-accounts_to_delete_df = pd.concat([accounts_to_delete_df, failing_row], ignore_index=True)
+accounts_to_delete_df = pl.concat(
+    [accounts_to_delete_df, failing_row],
+    how="diagonal_relaxed",
+)
 
 duck_db.register_dataframe(connection, accounts_to_delete_df, "accounts_to_delete_df")
-
 
 #-------------------------------------------------------------------------------
 # Step 4. upload accounts to delete to pre load report table
@@ -92,7 +97,7 @@ duck_db.register_dataframe(connection, accounts_to_delete_df, "accounts_to_delet
 new_table_name = "plr_2010_accounts_to_delete"
 
 # report accounts to delete to mssql table if csv is not empty
-if not accounts_to_delete_df.empty:
+if not accounts_to_delete_df.is_empty():
     query = f"""
         CREATE OR REPLACE TABLE mssql_db.dbo.{new_table_name} AS
         SELECT * FROM accounts_to_delete_df;
@@ -101,8 +106,8 @@ if not accounts_to_delete_df.empty:
 
 # trim down to only Id column then write df to csv
 input_file = "./CSV/INPUTS/migrated_accounts_to_delete.csv"
-accounts_to_delete_df = accounts_to_delete_df[['Id']]
-accounts_to_delete_df.to_csv(input_file, index = False)
+accounts_to_delete_df = accounts_to_delete_df.select("Id")
+accounts_to_delete_df.write_csv(input_file)
 
 #-------------------------------------------------------------------------------
 # Step 5. Use sf cli to upload csv data into sf org to delete accounts
@@ -119,14 +124,16 @@ wait_time = "10"
 # batch size set to 7
 batch_size = 10
 # upload dataset to batch function
-success_df, fallout_df = sf_cli.upload_large_dataset(df = accounts_to_delete_df,
-                                                     org = org,
-                                                     dml = dml,
-                                                     record_type = record_type,
-                                                     wait_time = wait_time,
-                                                     batch_size = batch_size,
-                                                     use_multithreading = True,
-                                                     cleanup_batches = True)
+success_df, fallout_df = sf_cli.upload_large_dataset(
+    df=accounts_to_delete_df,
+    org=org,
+    dml=dml,
+    record_type=record_type,
+    wait_time=wait_time,
+    batch_size=batch_size,
+    use_multithreading=True,
+    cleanup_batches=True,
+)
 
 #-------------------------------------------------------------------------------
 #  Step 6. Upload both success and failure results to mssql db.
@@ -140,10 +147,9 @@ duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 new_success_filename = "./CSV/RESULTS/delete_migrated_account_success.csv"
 new_fallout_filename = "./CSV/RESULTS/delete_migrated_account_fallout.csv"
 
-
 # check the file is not empty
-if not success_df.empty:
-    success_df.to_csv(new_success_filename, index = False)
+if not success_df.is_empty():
+    success_df.write_csv(new_success_filename)
     # get success csv file path
     csv_path = "CSV/RESULTS/delete_migrated_account_success.csv"
     # set new table name to upload success report to
@@ -161,18 +167,17 @@ if not success_df.empty:
             );
         """
         duck_db.execute_dml_query(connection, query)
-    if not table_exists:
+    else:
         query = f"""
             CREATE TABLE {mssql_alias}.{mssql_schema}.{result_delete_success_table_name} AS
             SELECT * FROM read_csv('{csv_path}');
         """
         duck_db.execute_dml_query(connection, query)
 
-
 # check the file is not empty
-if not fallout_df.empty:
-    fallout_df.to_csv(new_fallout_filename, index = False)
-    # get success csv file path
+if not fallout_df.is_empty():
+    fallout_df.write_csv(new_fallout_filename)
+    # get fallout csv file path
     csv_path = "CSV/RESULTS/delete_migrated_account_fallout.csv"
     # set new table name to upload fallout report to
     result_delete_fallout_table_name = "ruf_2010_deleted_accounts"
@@ -189,7 +194,7 @@ if not fallout_df.empty:
             );
         """
         duck_db.execute_dml_query(connection, query)
-    if not table_exists:
+    else:
         query = f"""
             CREATE TABLE {mssql_alias}.{mssql_schema}.{result_delete_fallout_table_name} AS
             SELECT * FROM read_csv('{csv_path}');

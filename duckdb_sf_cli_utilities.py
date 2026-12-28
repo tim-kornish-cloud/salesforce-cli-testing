@@ -24,7 +24,7 @@ Description:
 # used to interact with mssql db
 import duckdb
 # used to to process duckdb query results into csv
-import pandas as pd
+import polars as pl
 # used to upload csv records into sf through sf cli
 import subprocess
 # used to track timings of steps in script
@@ -259,7 +259,7 @@ class SF_CLI_Utility():
 
     def upload_large_dataset(
         self,
-        df: pd.DataFrame,
+        df: pl.DataFrame,
         org: str,
         dml: Literal["import", "update", "delete"],
         record_type: str,
@@ -269,7 +269,7 @@ class SF_CLI_Utility():
         use_multithreading: bool = False,
         max_workers: int = 5,
         cleanup_batches: bool = False,
-    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    ) -> tuple[pl.DataFrame, pl.DataFrame]:
         """
         Description: Split a DataFrame into CSV batches, upload them to Salesforce via CLI
                      (sequentially or with ThreadPoolExecutor), retrieve job results, and
@@ -287,14 +287,14 @@ class SF_CLI_Utility():
         return
                      Dataframes             - tuple, aggregated (success_df, fallout_df)
         """
-        def _chunk_dataframe(dataframe: pd.DataFrame, chunk_size: int) -> Iterator[pd.DataFrame]:
+        def _chunk_dataframe(dataframe: pl.DataFrame, chunk_size: int) -> Iterator[pl.DataFrame]:
             for i in range(0, len(dataframe), chunk_size):
-                yield dataframe.iloc[i : i + chunk_size]
+                yield dataframe.slice(i, chunk_size)
 
-        def _concat_csvs(files: list[str]) -> pd.DataFrame:
+        def _concat_csvs(files: list[str]) -> pl.DataFrame:
             if not files:
-                return pd.DataFrame()
-            return pd.concat((pd.read_csv(file) for file in files), ignore_index=True)
+                return pl.DataFrame()
+            return pl.concat((pl.read_csv(file) for file in files), how="diagonal_relaxed")
 
         def _collect_result_files(results: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
             success_files = []
@@ -314,11 +314,11 @@ class SF_CLI_Utility():
         log.info(f"[Split dataset into batches with batch size: {batch_size}.]")
         for index, chunk in enumerate(_chunk_dataframe(df, batch_size)):
             batch_path = str(batch_prefix) + f"{index}.csv"
-            chunk.to_csv(batch_path, index=False)
+            chunk.write_csv(batch_path)
             batch_files.append(batch_path)
 
         if not batch_files:
-            return pd.DataFrame(), pd.DataFrame()
+            return pl.DataFrame(), pl.DataFrame()
 
         raw_results = []
 
@@ -424,18 +424,18 @@ class DuckDB_Utility():
         log.info(f"[returning duck db connection with alias: {alias}]")
         return connection
 
-    def query_records_from_db(self, connection: duckdb.DuckDBPyConnection, query: str) -> pd.DataFrame:
+    def query_records_from_db(self, connection: duckdb.DuckDBPyConnection, query: str) -> pl.DataFrame:
         """
-            Description: Query records from mssql connection and return a pandas dataframe.
+            Description: Query records from mssql connection and return a polars dataframe.
                          Primarily used for SELECT statements
             Parameters:
                          connection - duckdb connection
                          query      - string, query to perform against mssql db
             Return:
-                         df         - pandas dataframe
+                         df         - polars dataframe
         """
         log.info(f"[Executing query: {query}]")
-        return connection.sql(query).df()
+        return connection.sql(query).pl()
 
     def execute_dml_query(self, connection: duckdb.DuckDBPyConnection, query: str) -> None:
         """
@@ -454,14 +454,14 @@ class DuckDB_Utility():
     def register_dataframe(
         self,
         connection: duckdb.DuckDBPyConnection,
-        df: pd.DataFrame,
+        df: pl.DataFrame,
         df_name: str,
     ) -> None:
         """
-            Description: Register a pandas dataframe in case duckdb cannot see it due to scope mismatch
+            Description: Register a polars dataframe in case duckdb cannot see it due to scope mismatch
             Parameters:
                          connection - duckdb connection
-                         df         - pandas dataframe, df to be registered
+                         df         - polars dataframe, df to be registered
                          df_name    - string, name to register df
             Return:
                          None
