@@ -44,7 +44,7 @@ from pathlib import Path
 # set up multithreading
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Literal
 
 # initialize the console logging to aid in time estimate of execution scripts
@@ -539,3 +539,110 @@ class DuckDB_Utility():
                 return False
             else:
                 log.info("Invalid input. Please enter 'y' or 'n'.")
+
+
+    def qualified_table(self, alias: str, schema: str, table: str) -> str:
+        return f"{alias}.{schema}.{table}"
+
+    def build_join_predicate(self,
+        key_columns: str | Sequence[str],
+        source_alias: str = "src",
+        target_alias: str = "tgt",
+    ) -> str:
+        """Build an AND-joined equality predicate for composite or single-key joins."""
+        columns = [key_columns] if isinstance(key_columns, str) else list(key_columns)
+        if not columns:
+            raise ValueError("key_columns must contain at least one column name.")
+        return " AND ".join(f"{target_alias}.{col} = {source_alias}.{col}" for col in columns)
+
+    def sync_csv_to_mssql(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        csv_path: str,
+        alias: str,
+        schema: str,
+        table_name: str,
+        key_columns: str | Sequence[str] = ("Account_Number_External_ID__c",),
+        truncate_if_empty: bool = False,
+        is_empty: bool = False,
+    ) -> None:
+        """Create a table from CSV if missing, or insert net-new rows by key(s)."""
+        target = self.qualified_table(alias, schema, table_name)
+        table_exists = self.check_if_table_exists(connection, alias, schema, table_name)
+
+        if is_empty:
+            if table_exists and truncate_if_empty:
+                self.truncate_table_in_db(connection, alias, schema, table_name)
+            else:
+                log.info(f"[No accounts to load to: {table_name}]")
+            return
+
+        if table_exists:
+            join_predicate = self.build_join_predicate(key_columns)
+            query = f"""
+                INSERT INTO {target}
+                SELECT src.*
+                FROM read_csv('{csv_path}', auto_detect=True) AS src
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM {target} AS tgt
+                    WHERE {join_predicate}
+                );
+            """
+        else:
+            query = f"""
+                CREATE TABLE {target} AS
+                SELECT * FROM read_csv('{csv_path}', auto_detect=True);
+            """
+
+        self.execute_dml_query(connection, query)
+
+    def replace_table_from_csv(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        df: pd.DataFrame,
+        csv_path: str,
+        alias: str,
+        schema: str,
+        table_name: str,
+    ) -> None:
+        """Write DataFrame to CSV (no index) and replace/truncate the target table."""
+        log.info(f"[Output query results to : {csv_path}]")
+        df.to_csv(csv_path, index=False)
+
+        if df.empty:
+            self.truncate_table_in_db(connection, alias, schema, table_name)
+            return
+
+        target = self.qualified_table(alias, schema, table_name)
+        query = f"""
+            CREATE OR REPLACE TABLE {target} AS
+            SELECT * FROM read_csv('{csv_path}', auto_detect=True);
+        """
+        self.execute_dml_query(connection, query)
+
+    def write_and_sync_result(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        df: pd.DataFrame,
+        csv_path: str,
+        alias: str,
+        schema: str,
+        table_name: str,
+        key_columns: str | Sequence[str] = ("Account_Number_External_ID__c",),
+    ) -> None:
+        """Export non-empty result DataFrame to CSV and sync it into MSSQL."""
+        if df.empty:
+            return
+
+        df.to_csv(csv_path, index=False)
+        self.sync_csv_to_mssql(
+            connection=connection,
+            csv_path=csv_path,
+            alias=alias,
+            schema=schema,
+            table_name=table_name,
+            key_columns=key_columns,
+            truncate_if_empty=False,
+            is_empty=False,
+        )
