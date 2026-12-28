@@ -109,6 +109,11 @@ input_file = "./CSV/INPUTS/migrated_accounts_to_delete.csv"
 accounts_to_delete_df = accounts_to_delete_df.select("Id")
 accounts_to_delete_df.write_csv(input_file)
 
+with open(input_file, "rb") as f:
+    content = f.read().replace(b"\r\n", b"\n")
+with open(input_file, "wb") as f:
+    f.write(content)
+
 #-------------------------------------------------------------------------------
 # Step 5. Use sf cli to upload csv data into sf org to delete accounts
 #-------------------------------------------------------------------------------
