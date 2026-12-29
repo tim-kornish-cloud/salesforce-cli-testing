@@ -164,24 +164,41 @@ duck_db.sync_csv_to_mssql(
 
 # Step 8. Find delta net new contacts
 log.info("[Isolate delta of new contacts to be inserted]")
-
-delta_query = f"""
-    SELECT
-    sf_accounts.Id AS AccountId,
-    contacts_df.Phone,
-    contacts_df.Department,
-    contacts_df.Email,
-    contacts_df.FirstName,
-    contacts_df.Languages__c,
-    contacts_df.LastName,
-    contacts_df.Migrated_Record__c,
-    contacts_df.Title
-    FROM contacts_df
-    INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_accounts
-    ON contacts_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
-    ANTI JOIN read_csv('{loaded_contacts_file}', auto_detect=True) AS contacts_without_accounts
-    ON contacts_df.FirstName = contacts_without_accounts.FirstName AND contacts_df.LastName = contacts_without_accounts.LastName
-"""
+has_loaded_records = os.path.exists(loaded_contacts_file) and os.path.getsize(loaded_contacts_file) > 2
+if has_loaded_records:
+    delta_query = f"""
+        SELECT
+        sf_accounts.Id AS AccountId,
+        contacts_df.Phone,
+        contacts_df.Department,
+        contacts_df.Email,
+        contacts_df.FirstName,
+        contacts_df.Languages__c,
+        contacts_df.LastName,
+        contacts_df.Migrated_Record__c,
+        contacts_df.Title
+        FROM contacts_df
+        INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_accounts
+        ON contacts_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
+        ANTI JOIN read_csv('{loaded_contacts_file}', auto_detect=True) AS contacts_without_accounts
+        ON contacts_df.FirstName = contacts_without_accounts.FirstName AND contacts_df.LastName = contacts_without_accounts.LastName
+    """
+else:
+    delta_query = f"""
+        SELECT
+        sf_accounts.Id AS AccountId,
+        contacts_df.Phone,
+        contacts_df.Department,
+        contacts_df.Email,
+        contacts_df.FirstName,
+        contacts_df.Languages__c,
+        contacts_df.LastName,
+        contacts_df.Migrated_Record__c,
+        contacts_df.Title
+        FROM contacts_df
+        INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_accounts
+        ON contacts_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
+    """
 contacts_to_insert_df = duck_db.query_records_from_db(connection, delta_query)
 contacts_to_insert_file = "CSV/INPUTS/contacts_to_insert.csv"
 contacts_to_insert_df.to_csv(contacts_to_insert_file, index = False)
@@ -202,7 +219,7 @@ if not contacts_to_insert_df.empty:
         dml="import",
         record_type="Contact",
         wait_time="10",
-        batch_size=10,
+        batch_size=25,
         use_multithreading=True,
         max_workers=5,
         cleanup_batches=True,
