@@ -56,7 +56,7 @@ accounts_query = f"""
         END AS Migrated_Record__c
     FROM {duck_db.qualified_table(mssql_alias, mssql_schema, mssql_table)}
     ORDER BY Account_Number_External_ID__c
-    LIMIT 50;
+    LIMIT 30;
 """
 accounts_df = duck_db.query_records_from_db(connection, accounts_query)
 
@@ -85,10 +85,10 @@ has_loaded_records = os.path.exists(loaded_accounts_file) and os.path.getsize(lo
 
 if has_loaded_records:
     loaded_accounts_query = f"""
-        SELECT sf_acc.*
+        SELECT sf_accounts.*
         FROM accounts_df
-        INNER JOIN '{loaded_accounts_file}' AS sf_acc
-        ON accounts_df.Account_Number_External_ID__c = sf_acc.Account_Number_External_ID__c
+        INNER JOIN '{loaded_accounts_file}' AS sf_accounts
+        ON accounts_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
     """
     accounts_already_loaded_df = duck_db.query_records_from_db(connection, loaded_accounts_query)
 else:
@@ -128,38 +128,39 @@ duck_db.replace_table_from_csv(
     table_name="plr_1010_accounts_to_insert",
 )
 
-# Step 8. Upload accounts via SF CLI
-success_df, fallout_df = sf_cli.upload_large_dataset(
-    df=accounts_to_insert_df,
-    org=org,
-    dml="import",
-    record_type="Account",
-    wait_time="10",
-    batch_size=10,
-    use_multithreading=True,
-    max_workers=5,
-    cleanup_batches=True,
-)
+if not accounts_to_insert_df.empty:
+    # Step 8. Upload accounts via SF CLI
+    success_df, fallout_df = sf_cli.upload_large_dataset(
+        df=accounts_to_insert_df,
+        org=org,
+        dml="import",
+        record_type="Account",
+        wait_time="10",
+        batch_size=10,
+        use_multithreading=True,
+        max_workers=5,
+        cleanup_batches=True,
+    )
 
-# Step 9. Register & upload results to MSSQL
-duck_db.register_dataframe(connection, success_df, "success_df")
-duck_db.register_dataframe(connection, fallout_df, "fallout_df")
+    # Step 9. Register & upload results to MSSQL
+    duck_db.register_dataframe(connection, success_df, "success_df")
+    duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 
-duck_db.write_and_sync_result(
-    connection=connection,
-    df=success_df,
-    csv_path="CSV/RESULTS/insert_migrated_account_success.csv",
-    alias=mssql_alias,
-    schema=mssql_schema,
-    table_name="rus_1010_inserted_accounts",
-    key_columns=["Account_Number_External_ID__c"],
-)
-duck_db.write_and_sync_result(
-    connection=connection,
-    df=fallout_df,
-    csv_path="CSV/RESULTS/insert_migrated_account_fallout.csv",
-    alias=mssql_alias,
-    schema=mssql_schema,
-    table_name="ruf_1010_inserted_accounts",
-    key_columns=["Account_Number_External_ID__c"],
-)
+    duck_db.write_and_sync_result(
+        connection=connection,
+        df=success_df,
+        csv_path="CSV/RESULTS/insert_migrated_account_success.csv",
+        alias=mssql_alias,
+        schema=mssql_schema,
+        table_name="rus_1010_inserted_accounts",
+        key_columns=["Account_Number_External_ID__c"],
+    )
+    duck_db.write_and_sync_result(
+        connection=connection,
+        df=fallout_df,
+        csv_path="CSV/RESULTS/insert_migrated_account_fallout.csv",
+        alias=mssql_alias,
+        schema=mssql_schema,
+        table_name="ruf_1010_inserted_accounts",
+        key_columns=["Account_Number_External_ID__c"],
+    )
