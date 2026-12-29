@@ -56,7 +56,7 @@ accounts_query = f"""
         END AS Migrated_Record__c
     FROM {duck_db.qualified_table(mssql_alias, mssql_schema, mssql_table)}
     ORDER BY Account_Number_External_ID__c
-    LIMIT 30;
+    LIMIT 50;
 """
 accounts_df = duck_db.query_records_from_db(connection, accounts_query)
 
@@ -136,7 +136,7 @@ if not accounts_to_insert_df.empty:
         dml="import",
         record_type="Account",
         wait_time="10",
-        batch_size=10,
+        batch_size=25,
         use_multithreading=True,
         max_workers=5,
         cleanup_batches=True,
