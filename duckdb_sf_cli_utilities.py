@@ -46,6 +46,7 @@ import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Iterator, Sequence
 from typing import Literal
+import re
 
 # initialize the console logging to aid in time estimate of execution scripts
 coloredlogs.install()
@@ -114,6 +115,7 @@ class SF_CLI_Utility():
                         return_result = True:  - Only use when result_format is set to json,
                                                   not tested as result_format = csv yet
         """
+        query = re.sub(r'[\r\n]+', ' ', query).strip()
         if output_file is not None:
             command = [
                 "sf",
