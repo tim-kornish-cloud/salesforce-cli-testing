@@ -8,13 +8,13 @@ Description:
              Step 3. Add row that should fallout to test failure response
              Step 4. Query opportunities in saleforce
              Step 5. Find already loaded opportunities, upload report to mssql
-             Step 6. Find delta net new opportunities
-             Step 7. Query accounts in Salesforce
-             Step 8. Determine which new opportunities don't have a related account
+             Step 6. Query migrated accounts in Salesforce
+             Step 7. Determine which new opportunities don't have a related account
                      migrated into salesforce, report opportunities without related account to mssql db
-             Step 9. process opportunities with a related migrated account into salesforce
-                     using sf cli to upload opportunity data into sf org and retrieve results.
-             Step 10. Upload results to mssql tables
+             Step 8. Find delta net new opportunities
+             Step 9. Step 9. Write delta CSV and upload pre-load table
+             Step 10. Upload opportunity via SF CLI
+             Step 11. Upload results to mssql tables
 """
 # pull in utility classes to use duckdb
 from duckdb_sf_cli_utilities import SF_CLI_Utility, DuckDB_Utility
@@ -56,7 +56,6 @@ SELECT
   scsa.Account_Number_External_ID__c,
   scso.Amount,
   scso.CloseDate,
-  scso.Description,
   scso.Migrated_Record__c,
   scso.Opportunity_External_ID__c,
   scso.StageName
@@ -69,12 +68,12 @@ CAST(scso.Opportunity_External_ID__c AS VARCHAR);"""
 opportunity_df = duck_db.query_records_from_db(connection, opportunity_query)
 
 if opportunity_df.empty:
-    log.info(f"[No contacts to insert found in: {mssql_database}.{mssql_table}]")
+    log.info(f"[No opportunities to insert found in: {mssql_database}.{mssql_table}]")
     log.info("[Exiting script]")
     sys.exit(0)
 
 # Step 3. Add rows that should fallout to test failure response
-log.info("[Add row to contacts df that will fail insert for testing.]")
+log.info("[Add row to opportunities df that will fail insert for testing.]")
 failing_row = pd.DataFrame(
     [{"Name": "failing row opp",
       "StageName" : "Negotiation/Review",
@@ -84,7 +83,7 @@ failing_row = pd.DataFrame(
 opportunity_df = pd.concat([opportunity_df, failing_row], ignore_index=True)
 duck_db.register_dataframe(connection, opportunity_df, "opportunity_df")
 
-# Step 4. Query contacts in Salesforce
+# Step 4. Query opportunities in Salesforce
 org = "RCA-testing"
 sf_query = """SELECT Id, Name, StageName, CloseDate, Opportunity_External_ID__c, Account.Account_Number_External_ID__c
               FROM Opportunity
@@ -123,8 +122,8 @@ sf_query = "SELECT Id, Account_Number_External_ID__c FROM Account WHERE Account_
 migrated_accounts_file = "CSV/OUTPUTS/migrated_accounts_in_salesforce.csv"
 sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{migrated_accounts_file}")
 
-# Step 7. Determine which new contacts don't have a related account
-#         migrated into salesforce, report contacts without related account to mssql db
+# Step 7. Determine which new opportunities don't have a related account
+#         migrated into salesforce, report opportunities without related account to mssql db
 log.info(f"[Check any records with external id already exist sf org: {org}]")
 has_loaded_records = os.path.exists(migrated_accounts_file) and os.path.getsize(migrated_accounts_file) > 2
 
@@ -154,7 +153,7 @@ duck_db.sync_csv_to_mssql(
     truncate_if_empty=True,
     is_empty=opportunity_without_migrated_accounts_df.empty,
 )
-# Step 8. Find delta net new contacts
+# Step 8. Find delta net new opportunities
 log.info("[Isolate delta of new opportunity to be inserted]")
 has_loaded_records = os.path.exists(loaded_opportunity_file) and os.path.getsize(loaded_opportunity_file) > 2
 if has_loaded_records:
@@ -164,7 +163,6 @@ if has_loaded_records:
         opportunity_df.Name,
         opportunity_df.Amount,
         opportunity_df.CloseDate,
-        opportunity_df.Description,
         opportunity_df.Migrated_Record__c,
         opportunity_df.Opportunity_External_ID__c,
         opportunity_df.StageName
@@ -181,7 +179,6 @@ else:
         opportunity_df.Name,
         opportunity_df.Amount,
         opportunity_df.CloseDate,
-        opportunity_df.Description,
         opportunity_df.Migrated_Record__c,
         opportunity_df.Opportunity_External_ID__c,
         opportunity_df.StageName
