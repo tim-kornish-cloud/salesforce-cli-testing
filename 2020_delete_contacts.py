@@ -38,7 +38,7 @@ connection = duck_db.establish_mssql_duck_db_connection(
     mssql_server, mssql_database, mssql_trusted_connection, mssql_alias
 )
 
-# Step 2. Query migrated accounts from SF org for deletion
+# Step 2. Query migrated contacts from SF org for deletion
 org = "RCA-testing"
 sf_query = "SELECT Id, FirstName, LastName, Account.Account_Number_External_ID__c FROM Contact WHERE Account.Account_Number_External_ID__c != NULL"
 deleted_contacts_file = "CSV/OUTPUTS/migrated_contacts_to_delete.csv"
@@ -76,7 +76,7 @@ input_file = "./CSV/INPUTS/migrated_contacts_to_delete.csv"
 log.info(f"[Output csv file of contact Ids for delete: {input_file}]")
 contacts_to_delete_ids_df.to_csv(input_file, index=False)
 
-# Step 5. Upload accounts via SF CLI to delete records and retrieve results
+# Step 5. Upload contacts via SF CLI to delete records and retrieve results
 success_df, fallout_df = sf_cli.upload_large_dataset(
     df=contacts_to_delete_ids_df,
     org=org,
