@@ -81,7 +81,7 @@ input_file = "./CSV/INPUTS/migrated_opportunity_to_delete.csv"
 log.info(f"[Output csv file of contact Ids for delete: {input_file}]")
 opportunity_to_delete_ids_df.to_csv(input_file, index=False)
 
-# Step 5. Upload accounts via SF CLI to delete records and retrieve results
+# Step 5. Upload opportunity via SF CLI to delete records and retrieve results
 success_df, fallout_df = sf_cli.upload_large_dataset(
     df=opportunity_to_delete_ids_df,
     org=org,
