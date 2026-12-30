@@ -1,6 +1,6 @@
 """
 Author: Timothy Kornish
-Created Date: December 23, 2026
+Created Date: December 29, 2026
 Description:
              Step 1. Set up connection to mssql.
              Step 2. Query records from staging table with duckdb
@@ -86,7 +86,12 @@ if quote_df.empty:
 # Step 3. Add rows that should fallout to test failure response
 log.info("[Add row to contacts df that will fail insert for testing.]")
 failing_row = pd.DataFrame(
-    [{"Status" : "Negotiation/Review",
+    [{"Account_Number_External_ID__c" : "1",
+      "Status" : "Negotiation/Review",
+      "Quote_External_ID__c": "failing quote",
+      "Migrated_Record__c": "asdf"},
+      {"Account_Number_External_ID__c" : "00c6e0fe-1a46-467a-9106-a1f7fe7fcacf",
+      "Status" : "Negotiation/Review",
       "Quote_External_ID__c": "failing quote",
       "Migrated_Record__c": "asdf"}]
 )
@@ -99,13 +104,13 @@ sf_query = """SELECT
                 Id,
                 Name,
                 Quote_External_ID__c,
-                Account.Account_Number_External_ID__c,
+                QuoteAccount.Account_Number_External_ID__c,
                 StartDate,
                 Status,
                 Quote_Lines__c
               FROM Quote
               WHERE Quote_External_ID__c != NULL
-              AND Account.Account_Number_External_ID__c != NULL"""
+              AND QuoteAccount.Account_Number_External_ID__c != NULL"""
 loaded_quote_file = "CSV/OUTPUTS/quote_in_salesforce.csv"
 sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{loaded_quote_file}")
 
