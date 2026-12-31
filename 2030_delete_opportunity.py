@@ -78,7 +78,7 @@ duck_db.replace_table_from_csv(
 
 opportunity_to_delete_ids_df = opportunity_to_delete_df[["Id"]]
 input_file = "./CSV/INPUTS/migrated_opportunity_to_delete.csv"
-log.info(f"[Output csv file of contact Ids for delete: {input_file}]")
+log.info(f"[Output csv file of opportunity Ids for delete: {input_file}]")
 opportunity_to_delete_ids_df.to_csv(input_file, index=False)
 
 # Step 5. Upload opportunity via SF CLI to delete records and retrieve results
@@ -100,7 +100,7 @@ duck_db.register_dataframe(connection, fallout_df, "fallout_df")
 duck_db.write_and_sync_result(
     connection=connection,
     df=success_df,
-    csv_path="CSV/RESULTS/delete_migrated_contact_success.csv",
+    csv_path="CSV/RESULTS/delete_migrated_opportunity_success.csv",
     alias=mssql_alias,
     schema=mssql_schema,
     table_name="rus_2030_deleted_opportunity",
@@ -109,7 +109,7 @@ duck_db.write_and_sync_result(
 duck_db.write_and_sync_result(
     connection=connection,
     df=fallout_df,
-    csv_path="CSV/RESULTS/delete_migrated_contact_fallout.csv",
+    csv_path="CSV/RESULTS/delete_migrated_opportunity_fallout.csv",
     alias=mssql_alias,
     schema=mssql_schema,
     table_name="ruf_2030_deleted_opportunity",
