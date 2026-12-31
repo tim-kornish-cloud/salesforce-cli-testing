@@ -4,7 +4,7 @@ Created Date: December 29, 2026
 Description:
              Step 1. Set up connection to mssql.
              Step 2. Choose which reporting tables to purge:
-                     insert, update, and delete tables for opportunity
+                     insert, update, and delete tables for quote
 """
 # pull in utility classes to use duckdb
 from duckdb_sf_cli_utilities import SF_CLI_Utility, DuckDB_Utility
@@ -43,15 +43,15 @@ connection = duck_db.establish_mssql_duck_db_connection(mssql_server, mssql_data
 
 #-------------------------------------------------------------------------------
 # Step 2. Choose which reporting tables to purge:
-#         insert, update, and delete tables for opportunity
+#         insert, update, and delete tables for quote
 #-------------------------------------------------------------------------------
 
 # stop script and request input whether to purge insert reporting scripts
 purge_insert_records = duck_db.confirm_continue("Purge all insert reporting tables (y/n): ")
 
 if purge_insert_records:
-    # purge opportunity reporting tables in mssql
-    tables_to_purge = ["rus_1040_inserted_opportunity", "ruf_1040_inserted_opportunity", "plr_1040_opportunity_already_loaded", "plr_1040_opportunity_to_insert", "plr_1040_opportunity_without_migrated_accounts"]
+    # purge quote reporting tables in mssql
+    tables_to_purge = ["rus_1050_inserted_quote", "ruf_1050_inserted_quote", "plr_1050_quote_already_loaded", "plr_1050_quote_to_insert", "plr_1050_quote_without_migrated_accounts"]
 
     for table in tables_to_purge:
         duck_db.truncate_table_in_db(connection, mssql_alias, mssql_schema, table)
@@ -61,6 +61,6 @@ if purge_insert_records:
 purge_delete_records = duck_db.confirm_continue("Purge all delete reporting tables (y/n): ")
 
 if purge_delete_records:
-    tables_to_purge = ["plr_2030_opportunity_to_delete", "ruf_2030_deleted_opportunity","rus_2030_deleted_opportunity"]
+    tables_to_purge = ["plr_2040_quote_to_delete", "ruf_2040_deleted_quote","rus_2040_deleted_quote"]
     for table in tables_to_purge:
         duck_db.truncate_table_in_db(connection, mssql_alias, mssql_schema, table)
