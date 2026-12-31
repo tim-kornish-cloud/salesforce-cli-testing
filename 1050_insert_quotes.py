@@ -98,7 +98,7 @@ failing_row = pd.DataFrame(
 quote_df = pd.concat([quote_df, failing_row], ignore_index=True)
 duck_db.register_dataframe(connection, quote_df, "quote_df")
 
-# Step 4. Query contacts in Salesforce
+# Step 4. Query quotes in Salesforce
 org = "RCA-testing"
 sf_query = """SELECT
                 Id,
