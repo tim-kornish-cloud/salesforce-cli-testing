@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 # used to track timings of steps in script
 import logging as log
 import coloredlogs
+import sys
 
 # create instance of duckdb utility class
 duck_db = DuckDB_Utility()
@@ -54,12 +55,16 @@ order_query = f"""
 SELECT
 CAST(scsa.Account_Number_External_ID__c AS VARCHAR(255)) AS Account_Number_External_ID__c,
 CAST(scsq.Quote_External_ID__c AS VARCHAR(255)) AS Order_External_ID__c,
+CAST(scsq.Quote_External_ID__c AS VARCHAR(255)) AS CPQ_Migrated_Order_Id__c,
 CAST(scsq.Quote_External_ID__c AS VARCHAR(255)) AS Name,
 scso.EffectiveDate,
 scso.EndDate,
 scso.Type,
 'Draft' AS 'Status',
+'1070 Lombard St' AS 'BillingStreet',
 'San Francisco' AS 'BillingCity',
+'CA' AS 'BillingState',
+'94109' AS 'BillingPostalCode',
 'United States' AS 'BillingCountry'
 FROM mssql_db.dbo.SF_CPQ_STG_Order as scso
 INNER JOIN mssql_db.dbo.SF_CPQ_STG_SBQQ__Quote__c as scsq
@@ -168,7 +173,51 @@ duck_db.sync_csv_to_mssql(
     is_empty=order_without_migrated_accounts_df.empty,
 )
 
-# Step 7.5. query pricebook where isStandard = True
+
+
+# Step 7.25. Query migrated contacts in Salesforce
+sf_query = "SELECT Id, FirstName, LastName, Account.Account_Number_External_ID__c FROM Contact WHERE Account.Account_Number_External_ID__c != null"
+migrated_contacts_file = "CSV/OUTPUTS/migrated_contacts_in_salesforce.csv"
+sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{migrated_contacts_file}")
+
+# Step 7.5. keep first contact per account, sorting by LastName
+#           output results back to csv file
+contacts_df = pd.read_csv(migrated_contacts_file)
+contacts_df["_last_sort"] = contacts_df["LastName"].fillna("").str.lower()
+acct_col = "Account.Account_Number_External_ID__c"
+one_contact_per_account_df = contacts_df.sort_values("LastName", na_position="last").groupby(acct_col, as_index=False, dropna=False).first()
+one_contact_per_account_df.rename(columns = {"Account.Account_Number_External_ID__c" :  "Account_Number_External_ID__c",
+                                             "Id" : "BillToContactId"}, inplace = True)
+print(one_contact_per_account_df.head())
+print(len(one_contact_per_account_df))
+
+one_contact_per_account_df.to_csv(migrated_contacts_file, index = False)
+
+order_without_contacts_query = f"""
+    SELECT
+    order_df.*
+    FROM order_df
+    ANTI JOIN read_csv('{migrated_contacts_file}', auto_detect=True) AS sf_contacts
+    ON order_df.Account_Number_External_ID__c = sf_contacts.Account_Number_External_ID__c
+"""
+order_without_migrated_contacts_df = duck_db.query_records_from_db(connection, order_without_contacts_query)
+print(order_without_migrated_contacts_df.head())
+
+order_without_migrated_contacts_file = "CSV/OUTPUTS/order_without_migrated_contacts_in_salesforce.csv"
+order_without_migrated_contacts_df.to_csv(order_without_migrated_contacts_file, index = False)
+
+duck_db.sync_csv_to_mssql(
+    connection=connection,
+    csv_path=order_without_migrated_contacts_file,
+    alias=mssql_alias,
+    schema=mssql_schema,
+    table_name="plr_1060_order_without_migrated_contacts",
+    key_columns=["Order_External_ID__c"],
+    truncate_if_empty=True,
+    is_empty=order_without_migrated_contacts_df.empty,
+)
+
+# Step 7.75. query pricebook where isStandard = True
 sf_query = "SELECT Id FROM Pricebook2 WHERE IsStandard = TRUE"
 pricebook2_file = "CSV/OUTPUTS/pricebook_in_salesforce.csv"
 sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{pricebook2_file}")
@@ -181,17 +230,24 @@ if has_loaded_records:
         SELECT
         sf_accounts.Id AS AccountId,
         order_df.Order_External_ID__c,
+        order_df.CPQ_Migrated_Order_Id__c,
         order_df.Name,
         order_df.EffectiveDate,
         order_df.EndDate,
         order_df.Status,
         order_df.Type,
+        order_df.BillingStreet,
         order_df.BillingCity,
+        order_df.BillingState,
+        order_df.BillingPostalCode,
         order_df.BillingCountry,
+        sf_contacts.BillToContactId,
         pricebook2.Id AS Pricebook2Id
         FROM order_df
         INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_accounts
         ON order_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
+        INNER JOIN read_csv('{migrated_contacts_file}', auto_detect=True) AS sf_contacts
+        ON order_df.Account_Number_External_ID__c = sf_contacts.Account_Number_External_ID__c
         CROSS JOIN read_csv('{pricebook2_file}') as pricebook2
         ANTI JOIN read_csv('{loaded_order_file}', auto_detect=True) AS order_without_accounts
         ON order_df.Order_External_ID__c = order_without_accounts.Order_External_ID__c
@@ -201,17 +257,24 @@ else:
         SELECT
         sf_accounts.Id AS AccountId,
         order_df.Order_External_ID__c,
+        order_df.CPQ_Migrated_Order_Id__c,
         order_df.Name,
         order_df.EffectiveDate,
         order_df.EndDate,
         order_df.Status,
         order_df.Type,
+        order_df.BillingStreet,
         order_df.BillingCity,
+        order_df.BillingState,
+        order_df.BillingPostalCode,
         order_df.BillingCountry,
+        sf_contacts.BillToContactId,
         pricebook2.Id AS Pricebook2Id
         FROM order_df
         INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_accounts
         ON order_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
+        INNER JOIN read_csv('{migrated_contacts_file}', auto_detect=True) AS sf_contacts
+        ON order_df.Account_Number_External_ID__c = sf_contacts.Account_Number_External_ID__c
         CROSS JOIN read_csv('{pricebook2_file}') as pricebook2
     """
 
