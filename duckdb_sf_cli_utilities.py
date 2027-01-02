@@ -45,7 +45,7 @@ from pathlib import Path
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Iterator, Sequence
-from typing import Literal
+from typing import Literal, Any
 import re
 
 # initialize the console logging to aid in time estimate of execution scripts
@@ -648,3 +648,28 @@ class DuckDB_Utility():
             truncate_if_empty=False,
             is_empty=False,
         )
+    def parse_sobject_with_record_id(
+    self,
+    df: pd.DataFrame,
+    column: str,
+    prefix: str,
+    columns_rename: dict[str, str],
+    drop_attributes: bool = True) -> pd.DataFrame:
+        def _parse_sobject(val: Any) -> dict[str, Any]:
+            if isinstance(val, dict):
+                return val
+            if pd.isna(val) or not str(val).strip():
+                return {}
+            loaded: Any = json.loads(val)
+            return loaded if isinstance(loaded, dict) else {}
+
+        parsed: pd.Series = df[column].apply(_parse_sobject)
+        normalized: pd.DataFrame = pd.json_normalize(parsed)
+        normalized.rename(columns=columns_rename, inplace=True)
+        normalized = normalized.add_prefix(prefix)
+        if drop_attributes:
+            normalized = normalized.loc[
+                :, ~normalized.columns.str.contains("attributes", case=False)
+            ]
+        df = pd.concat([df.drop(columns=[column]), normalized], axis=1)
+        return df
