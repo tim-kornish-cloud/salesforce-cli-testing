@@ -82,30 +82,6 @@ sf_query = """SELECT
 loaded_order_file = "CSV/OUTPUTS/order_in_salesforce.csv"
 sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{loaded_order_file}")
 
-# Step 5. Find already loaded order, upload report to mssql
-log.info(f"[Check any records with external id already exist sf org: {org}]")
-has_loaded_records = os.path.exists(loaded_order_file) and os.path.getsize(loaded_order_file) > 2
-
-if has_loaded_records:
-    print('loaded order')
-    loaded_order_query = f"""
-        SELECT sf_order.*
-        FROM order_df
-        INNER JOIN '{loaded_order_file}' AS sf_order
-        ON order_df.Order_External_ID__c = sf_order.Order_External_ID__c
-    """
-    order_already_loaded_df = duck_db.query_records_from_db(connection, loaded_order_query)
-
-    duck_db.sync_csv_to_mssql(
-        connection=connection,
-        csv_path=loaded_order_file,
-        alias=mssql_alias,
-        schema=mssql_schema,
-        table_name="plr_1070_app_usage_assignment_already_loaded",
-        key_columns=["Order_External_ID__c"],
-        truncate_if_empty=True,
-        is_empty=order_already_loaded_df.empty,
-    )
 
 # Step 6. Query migrated AppUsageAssignment records in Salesforce
 sf_query = """SELECT
@@ -117,54 +93,46 @@ FROM AppUsageAssignment
 WHERE Record.Id != NULL"""
 migrated_app_usage_assignment_file = "CSV/OUTPUTS/migrated_app_usage_assignment_in_salesforce.csv"
 sf_cli.query_salesforce_org(org, sf_query, "csv", output_file=f"./{migrated_app_usage_assignment_file}")
+app_usage_assignment_df = pd.read_csv(migrated_app_usage_assignment_file)
 
-def parse_sobject(val):
-    if isinstance(val, dict):
-        return val
-    if pd.isna(val) or not str(val).strip():
-        return {}
-    return json.loads(val)
+app_usage_assignment_df = duck_db.parse_sobject_with_record_id(df = app_usage_assignment_df,
+                                     column = "Record",
+                                     prefix = "Order__",
+                                     columns_rename = {"attributes.type" : "Type"},
+                                     drop_attributes = True)
+app_usage_assignment_df.dropna(subset=["Order__Order_External_ID__c"], inplace=True)
+print(app_usage_assignment_df.head())
+print(order_df.head())
+duck_db.register_dataframe(connection, app_usage_assignment_df, "app_usage_assignment_df")
 
-
-df = pd.read_csv(migrated_app_usage_assignment_file)
-parsed = df["Record"].apply(parse_sobject)
-normalized = pd.json_normalize(parsed)
-df = pd.concat([df.drop(columns=["Record"]), normalized], axis=1)
-df = df[df['Order_External_ID__c'].notna()]
-print(df.head())
-sys.exit()
-
-# Step 7. Determine which new order don't have a related account
-#         migrated into salesforce, report order without related account to mssql db
+# Step 7. Find already loaded order, upload report to mssql
 log.info(f"[Check any records with external id already exist sf org: {org}]")
-has_loaded_records = os.path.exists(migrated_accounts_file) and os.path.getsize(migrated_accounts_file) > 2
 
-if has_loaded_records:
-    print('order without migrated accounts')
-    order_without_accounts_query = f"""
-        SELECT order_df.*
+if not app_usage_assignment_df.empty:
+    print('loaded order')
+    loaded_app_usage_assignment_query = f"""
+        SELECT
+            app_usage_assignment_df.Id,
+            app_usage_assignment_df.Name,
+            app_usage_assignment_df.RecordId,
+            order_df.Order_External_ID__c
         FROM order_df
-        ANTI JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_app_usage_assignment
-        ON order_df.Order_External_ID__c = sf_app_usage_assignment.Order_External_ID__c
+        INNER JOIN app_usage_assignment_df
+        ON CAST(order_df.Order_External_ID__c AS VARCHAR) = CAST(app_usage_assignment_df.Order__Order_External_ID__c AS VARCHAR)
     """
-    order_without_migrated_accounts_df = duck_db.query_records_from_db(connection, order_without_accounts_query)
-else:
-    print("no order has a migrated account")
-    order_without_migrated_accounts_df = order_df
+    app_usage_assignment_already_loaded_df = duck_db.query_records_from_db(connection, loaded_app_usage_assignment_query)
 
-order_without_migrated_accounts_file = "CSV/OUTPUTS/order_without_migrated_accounts_in_salesforce.csv"
-order_without_migrated_accounts_df.to_csv(order_without_migrated_accounts_file, index = False)
+    duck_db.sync_csv_to_mssql(
+        connection=connection,
+        csv_path=loaded_order_file,
+        alias=mssql_alias,
+        schema=mssql_schema,
+        table_name="plr_1070_app_usage_assignment_already_loaded",
+        key_columns=["Order_External_ID__c"],
+        truncate_if_empty=True,
+        is_empty=app_usage_assignment_already_loaded_df.empty,
+    )
 
-duck_db.sync_csv_to_mssql(
-    connection=connection,
-    csv_path=order_without_migrated_accounts_file,
-    alias=mssql_alias,
-    schema=mssql_schema,
-    table_name="plr_1070_order_without_migrated_app_usage_assignment",
-    key_columns=["Order_External_ID__c"],
-    truncate_if_empty=True,
-    is_empty=order_without_migrated_accounts_df.empty,
-)
 
 # Step 8. Find delta net new order
 log.info("[Isolate delta of new order to be inserted]")
@@ -172,37 +140,29 @@ has_loaded_records = os.path.exists(loaded_order_file) and os.path.getsize(loade
 if has_loaded_records:
     delta_query = f"""
         SELECT
-        sf_accounts.Id AS QuoteAccountId,
-        order_df.Migrated_Record__c,
-        order_df.Order_External_ID__c,
-        order_df.Name,
-        order_df.StartDate,
-        order_df.Status,
-        order_df.Quote_Lines__c
-        FROM order_df
-        INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_accounts
-        ON order_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
-        ANTI JOIN read_csv('{loaded_order_file}', auto_detect=True) AS order_without_accounts
-        ON order_df.Order_External_ID__c = order_without_accounts.Order_External_ID__c
+        sf_order.Id AS RecordId,
+        'RevenueLifecycleManagement' AS AppUsageType
+        FROM read_csv('{loaded_order_file}', auto_detect=True) AS sf_order
+        ANTI JOIN app_usage_assignment_df
+        ON sf_order.Order_External_ID__c = app_usage_assignment_df.Order__Order_External_ID__c
     """
 else:
-    delta_query = f"""
-        SELECT
-        sf_accounts.Id AS QuoteAccountId,
-        order_df.Migrated_Record__c,
-        order_df.Order_External_ID__c,
-        order_df.Name,
-        order_df.StartDate,
-        order_df.Status,
-        order_df.Quote_Lines__c
-        FROM order_df
-        INNER JOIN read_csv('{migrated_accounts_file}', auto_detect=True) AS sf_accounts
-        ON order_df.Account_Number_External_ID__c = sf_accounts.Account_Number_External_ID__c
-    """
+    log.info("[No loaded orders to add App Usage Assignments for.]")
+    sys.exit()
 
 order_to_insert_df = duck_db.query_records_from_db(connection, delta_query)
+print(order_to_insert_df.head())
 order_to_insert_file = "CSV/INPUTS/order_to_insert.csv"
+
+# Step 8.5. Add rows that should fallout to test failure response
+log.info("[Add row to order df that will fail insert for testing.]")
+failing_row = pd.DataFrame([{"RecordId" : "invalid record Id",
+                             "AppUsageType" : "RevenueLifecycleManagement"}])
+order_to_insert_df = pd.concat([order_to_insert_df, failing_row], ignore_index=True)
+duck_db.register_dataframe(connection, order_to_insert_df, "order_to_insert_df")
 order_to_insert_df.to_csv(order_to_insert_file, index = False)
+
+
 
 # Step 9. Write delta CSV and upload pre-load table
 duck_db.replace_table_from_csv(
@@ -213,6 +173,8 @@ duck_db.replace_table_from_csv(
     schema=mssql_schema,
     table_name="plr_1070_app_usage_assignment_to_insert",
 )
+
+
 if not order_to_insert_df.empty:
     # Step 10. Upload order via SF CLI
     success_df, fallout_df = sf_cli.upload_large_dataset(
@@ -234,7 +196,7 @@ if not order_to_insert_df.empty:
         alias=mssql_alias,
         schema=mssql_schema,
         table_name="rus_1070_inserted_app_usage_assignment",
-        key_columns=["Order_External_ID__c"],
+        key_columns=["sf__Id"],
     )
     duck_db.write_and_sync_result(
         connection=connection,
@@ -243,5 +205,5 @@ if not order_to_insert_df.empty:
         alias=mssql_alias,
         schema=mssql_schema,
         table_name="ruf_1070_inserted_app_usage_assignment",
-        key_columns=["Order_External_ID__c"],
+        key_columns=["sf__Id"],
     )
